@@ -28,14 +28,19 @@ Para testar sem mexer nas suas abas e logins, aponte os dados para outra pasta:
 $env:BRISA_DADOS = "$env:TEMP\brisa-teste"; dotnet run
 ```
 
-## Gerar o .exe
+## Gerar o instalador
+
+Com o [Inno Setup 6.7](https://jrsoftware.org/isdl.php) instalado, nesta pasta:
 
 ```powershell
-dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
 ```
 
-O arquivo sai em `bin\Release\net10.0-windows\win-x64\publish\Brisa.exe` e roda sem instalar nada,
-porque leva o .NET junto. Para PCs com processador ARM, troque `win-x64` por `win-arm64`.
+Depois, abra o `instalador.iss` no Inno Setup e clique em **Compile**. O `BrisaInstalador.exe` sai nesta
+pasta e põe o Brisa em `Arquivos de Programas`, com atalho no menu Iniciar.
+
+O instalador ainda não tem assinatura de desenvolvedor. Por isso, o Windows avisa que não o reconhece:
+clique em **Mais informações > Executar assim mesmo**.
 
 ## O que já tem
 
@@ -105,16 +110,15 @@ teclados como o ABNT2.
 
 ## Atualizações automáticas
 
-Uma vez por dia o Brisa procura versões novas no GitHub, mostra as novidades e, com um clique, baixa,
-troca o próprio `.exe` e abre de novo com as mesmas abas. Em **Ajustes > Geral** dá para desligar a
-procura ou procurar na hora.
+Uma vez por dia o Brisa procura versões novas no GitHub, mostra as novidades e, com um clique, baixa e
+abre o instalador, que pede permissão de administrador, troca o Brisa e o abre de novo com as mesmas
+abas. Em **Ajustes > Geral** dá para desligar a procura ou procurar na hora.
 
 Publicar é só enviar para a `main`: o [README do Mac](../Mac/README.md#atualizações) explica o fluxo e
 como criar a chave, que é a mesma do Mac. Quem confere a assinatura aqui é o
 [NetSparkle](https://github.com/netsparkleupdater/netsparkle), com o endereço e a chave pública do `Brisa.csproj`.
 
-O `Brisa.exe` precisa estar em uma pasta sua, como Documentos: em `Arquivos de Programas` ele não
-consegue se trocar. Na versão de depuração, as atualizações ficam desligadas.
+Na versão de depuração, as atualizações ficam desligadas.
 
 ## Privacidade
 
@@ -135,11 +139,10 @@ Por conta própria, o Brisa só fala com quatro lugares, e cada um vê o endere�
 - **o buscador escolhido** (Google, se ninguém mudar), quando a pessoa pesquisa pela barra;
 - **clients2.google.com**, da Chrome Web Store, quando a pessoa instala uma extensão da loja.
 
-Para apagar tudo depois de remover o app, feche o Brisa e apague a pasta `%LOCALAPPDATA%\Brisa`.
+Para apagar tudo, desinstale o Brisa nas Configurações do Windows e apague a pasta `%LOCALAPPDATA%\Brisa`.
 
 ## Diferenças em relação ao Mac
 
-- Falta o ícone do aplicativo.
 - Extensões que só reagem ao clique no ícone, sem abrir uma janelinha, não respondem: o WebView2 não oferece isso.
 - “Inspecionar elemento” fica no botão direito da página, sem atalho.
 - O destaque da aba escolhida não desliza de uma para a outra.

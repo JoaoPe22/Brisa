@@ -9,4 +9,5 @@ atualizacoes/
 Windows/bin/
 Windows/obj/
 Windows/.vs/
+Windows/BrisaInstalador.exe
 *.csproj.user

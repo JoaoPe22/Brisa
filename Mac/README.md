@@ -39,8 +39,8 @@ tem; sem essa assinatura, o Brisa recusa a atualização.
 **A cada versão**, envie as mudanças para a `main`. O GitHub (`.github/workflows/publicar.yml`):
 
 1. vê se mudou algo no Mac (em `Mac`: `Sources`, `Info.plist`, `Package.swift`, `AppIcon.icns` e `build.sh`) ou no Windows (`Windows`, menos os `.md`);
-2. compila só o que mudou e espera a sua aprovação em **Actions > Review deployments**;
-3. assina, publica em [Releases](https://github.com/JoaoPe22/Brisa/releases) e avisa quem já usa. Enquanto uma versão espera, as próximas ficam na fila.
+2. compila só o que mudou;
+3. assina, publica em [Releases](https://github.com/JoaoPe22/Brisa/releases) e avisa quem já usa, sem pedir aprovação. Enquanto uma versão é publicada, as próximas ficam na fila.
 
 - As **novidades** mostradas a quem atualiza são as mensagens dos commits.
 - O **último número da versão** sobe sozinho. Para uma mudança grande, suba o do meio no `Mac/Info.plist` ou no `Windows/Brisa.csproj`.
@@ -64,7 +64,7 @@ tem; sem essa assinatura, o Brisa recusa a atualização.
    Get-Content "$env:LOCALAPPDATA\netsparkle\NetSparkle_Ed25519.priv" | Set-Clipboard
    ```
 
-3. No GitHub, em **Settings > Environments**, crie `publicacao`, com você em **Required reviewers** e só a
+3. No GitHub, em **Settings > Environments**, crie `publicacao`, liberado só para a
    branch `main`. Nele, crie o segredo `CHAVE_ATUALIZACOES` e cole.
 4. Guarde outra cópia em um gerenciador de senhas: **sem ela, ninguém recebe versões novas**, e uma chave
    nova não é aceita por quem já tem o Brisa.

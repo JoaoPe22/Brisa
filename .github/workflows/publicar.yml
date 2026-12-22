@@ -1,8 +1,8 @@
 name: Publicar
 
 # A cada envio para a main, vê se mudou algo no Brisa para Windows ou no Brisa para Mac desde a última
-# versão de cada um. Só o que mudou é compilado. Depois de uma aprovação sua, é assinado e publicado em
-# Releases, e quem já usa o Brisa recebe o aviso. O README explica como criar a chave e a aprovação.
+# versão de cada um. Só o que mudou é compilado, assinado e publicado em Releases, sem pedir
+# aprovação, e quem já usa o Brisa recebe o aviso. O README explica como criar a chave.
 #
 # As actions são citadas pelo commit, e não pela versão: uma versão pode ser trocada por outro código.
 on:
@@ -133,7 +133,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # O ambiente "publicacao" guarda a chave e espera a sua aprovação.
+  # O ambiente "publicacao" guarda a chave e só a entrega para a branch main.
   publicar-windows:
     name: Publicar para Windows
     needs: [mudancas, compilar-windows]
