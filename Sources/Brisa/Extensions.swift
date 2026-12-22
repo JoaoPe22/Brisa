@@ -498,7 +498,7 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         self.manager = manager
         super.init()
         watch(tab.$title, .title)
-        watch(tab.$url, .url)
+        watch(tab.$url, .URL)
         watch(tab.$isLoading, .loading)
         watch(tab.$isPinned, .pinned)
     }
