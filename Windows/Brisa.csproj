@@ -11,6 +11,11 @@
     <Version>0.1.0</Version>
     <!-- Sem isto, a versão levaria o código do commit junto, e o NetSparkle a compara com as publicadas. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- packages.lock.json guarda o resumo de cada pacote: um que mude no nuget.org é recusado ao publicar. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <!-- O analisador do .exe único traria um pacote com a versão do SDK de cada PC, e as travas nunca bateriam. -->
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
     <!-- Application.ThemeMode, que dá ao WPF a aparência do Windows 11, ainda é marcado como experimental. -->
     <NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
@@ -29,7 +34,7 @@
 
   <ItemGroup>
     <!-- O motor (Edge/Chromium). O runtime já vem no Windows 10 e 11; aqui entra só a ponte para ele. -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <PackageReference Include="NetSparkleUpdater.SparkleUpdater" Version="3.1.0" />
   </ItemGroup>
 
