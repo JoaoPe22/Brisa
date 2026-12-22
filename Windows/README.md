@@ -109,12 +109,33 @@ Uma vez por dia o Brisa procura versões novas no GitHub, mostra as novidades e,
 troca o próprio `.exe` e abre de novo com as mesmas abas. Em **Ajustes > Geral** dá para desligar a
 procura ou procurar na hora.
 
-Publicar é só enviar para a `main`: o [README principal](../README.md#atualizações) explica o fluxo e
+Publicar é só enviar para a `main`: o [README do Mac](../Mac/README.md#atualizações) explica o fluxo e
 como criar a chave, que é a mesma do Mac. Quem confere a assinatura aqui é o
 [NetSparkle](https://github.com/netsparkleupdater/netsparkle), com o endereço e a chave pública do `Brisa.csproj`.
 
 O `Brisa.exe` precisa estar em uma pasta sua, como Documentos: em `Arquivos de Programas` ele não
 consegue se trocar. Na versão de depuração, as atualizações ficam desligadas.
+
+## Privacidade
+
+O Brisa não tem conta nem telemetria: abas, histórico e logins ficam neste PC. Em instalações novas, o
+histórico é apagado depois de um ano sem visita, prazo que muda em **Ajustes > Privacidade**.
+
+As páginas são abertas pelo WebView2, da **Microsoft**, que recebe:
+
+- pelo **Microsoft Defender SmartScreen**, que avisa de sites e downloads perigosos, informações de quem usa, como endereços de sites e dados dos arquivos baixados;
+- **dados de diagnóstico** do WebView2, conforme a escolha nas Configurações do Windows, em **Privacidade e segurança > Diagnóstico e comentários**.
+
+O que a Microsoft faz com eles está na [Política de Privacidade](https://aka.ms/privacy) dela.
+
+Por conta própria, o Brisa só fala com quatro lugares, e cada um vê o endereço IP de quem usa:
+
+- **o GitHub**, uma vez por dia, para saber se há versão nova (dá para desligar em **Ajustes > Geral**);
+- **easylist.to**, uma vez por semana, para baixar as listas do bloqueador;
+- **o buscador escolhido** (Google, se ninguém mudar), quando a pessoa pesquisa pela barra;
+- **clients2.google.com**, da Chrome Web Store, quando a pessoa instala uma extensão da loja.
+
+Para apagar tudo depois de remover o app, feche o Brisa e apague a pasta `%LOCALAPPDATA%\Brisa`.
 
 ## Diferenças em relação ao Mac
 
@@ -137,3 +158,8 @@ Ficam em `%LOCALAPPDATA%\Brisa`:
 | `WebView2` | Cookies, logins e cache |
 
 Só um Brisa roda por vez: abrir outro, ou clicar em um link de outro app, usa o que já está aberto.
+
+## Licença
+
+Copyright 2026 JoaoPe22. O código do Brisa é aberto, sob a [Apache License 2.0](../LICENSE): você pode
+usar, mudar e distribuir, mantendo o aviso de autoria. As bibliotecas de terceiros seguem as licenças delas.
