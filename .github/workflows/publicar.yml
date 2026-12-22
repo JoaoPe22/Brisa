@@ -1,8 +1,10 @@
 name: Publicar
 
 # A cada envio para a main, vê se mudou algo no Brisa para Windows ou no Brisa para Mac desde a última
-# versão de cada um. Só o que mudou é compilado, assinado e publicado em Releases, e quem já usa o
-# Brisa recebe o aviso. O README explica como criar a chave.
+# versão de cada um. Só o que mudou é compilado. Depois de uma aprovação sua, é assinado e publicado em
+# Releases, e quem já usa o Brisa recebe o aviso. O README explica como criar a chave e a aprovação.
+#
+# As actions são citadas pelo commit, e não pela versão: uma versão pode ser trocada por outro código.
 on:
   push:
     branches: [main]
@@ -33,7 +35,7 @@ jobs:
       mac-versao: ${{ steps.ver.outputs.mac-versao }}
       mac-notas: ${{ steps.ver.outputs.mac-notas }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0 # Com as versões anteriores, para comparar.
 
@@ -70,26 +72,15 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           }
           ver windows "$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Windows/Brisa.csproj)" Windows ':!*.md'
-          ver mac "$(sed -n 's:.*<key>CFBundleShortVersionString</key><string>\(.*\)</string>.*:\1:p' Info.plist)" \
-            Sources Info.plist Package.swift AppIcon.icns build.sh
+          ver mac "$(sed -n 's:.*<key>CFBundleShortVersionString</key><string>\(.*\)</string>.*:\1:p' Mac/Info.plist)" \
+            Mac/Sources Mac/Info.plist Mac/Package.swift Mac/AppIcon.icns Mac/build.sh
 
-      # Uma versão assinada com a chave errada seria recusada por todo mundo: melhor parar antes.
-      - name: Conferir a chave
-        if: steps.ver.outputs.windows == 'sim' || steps.ver.outputs.mac == 'sim'
-        env:
-          CHAVE: ${{ secrets.CHAVE_ATUALIZACOES }}
+      - name: Conferir se os dois aplicativos têm a mesma chave pública
         run: |
-          if [ -z "$CHAVE" ]; then
-            echo "::error::Falta o segredo CHAVE_ATUALIZACOES. O README explica como criar."
-            exit 1
-          fi
-          # A pública sai da privada (Ed25519): o prefixo é o cabeçalho que o openssl espera.
-          publica=$({ printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; printf '%s' "$CHAVE" | base64 -d; } \
-            | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64)
           windows=$(sed -n 's:.*<ChaveAtualizacoes[^>]*>\(.*\)</ChaveAtualizacoes>.*:\1:p' Windows/Brisa.csproj)
-          mac=$(sed -n 's:.*<key>SUPublicEDKey</key><string>\(.*\)</string>.*:\1:p' Info.plist)
-          if [ -z "$publica" ] || [ "$publica" != "$windows" ] || [ "$publica" != "$mac" ]; then
-            echo "::error::A chave pública no Brisa.csproj ou no Info.plist não é o par do segredo CHAVE_ATUALIZACOES."
+          mac=$(sed -n 's:.*<key>SUPublicEDKey</key><string>\(.*\)</string>.*:\1:p' Mac/Info.plist)
+          if [ -z "$windows" ] || [ "$windows" != "$mac" ]; then
+            echo "::error::A chave pública do Brisa.csproj e a do Info.plist são diferentes."
             exit 1
           fi
 
@@ -102,11 +93,45 @@ jobs:
             --title "Listas de atualização" \
             --notes "Usadas pelo Brisa para saber se há versão nova. Não apague. Para baixar o Brisa, escolha uma versão nas outras releases."
 
-  windows:
-    name: Windows
+  # Compilar roda código de terceiros (os pacotes): por isso fica longe da chave e sem permissão de publicar.
+  compilar-windows:
+    name: Compilar para Windows
     needs: mudancas
     if: needs.mudancas.outputs.windows == 'sim'
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSAO: ${{ needs.mudancas.outputs.windows-versao }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: 10.0.x
+
+      # RestoreLockedMode recusa um pacote diferente do que está no packages.lock.json.
+      - name: Gerar o Brisa.exe
+        run: |
+          dotnet publish Windows/Brisa.csproj -c Release -r win-x64 --self-contained -o saida \
+            -p:RestoreLockedMode=true -p:Version="$VERSAO" -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: saida/Brisa.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # O ambiente "publicacao" guarda a chave e espera a sua aprovação.
+  publicar-windows:
+    name: Publicar para Windows
+    needs: [mudancas, compilar-windows]
+    runs-on: windows-latest
+    environment: publicacao
     permissions:
       contents: write
     defaults:
@@ -116,19 +141,50 @@ jobs:
       VERSAO: ${{ needs.mudancas.outputs.windows-versao }}
       TAG: windows-v${{ needs.mudancas.outputs.windows-versao }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.x
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: saida
 
-      - name: Gerar o Brisa.exe
-        run: |
-          dotnet publish Windows/Brisa.csproj -c Release -r win-x64 --self-contained -o saida \
-            -p:Version="$VERSAO" -p:PublishSingleFile=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
-
+      # Esta ferramenta recebe a chave: só entra o arquivo exato que foi conferido, e de uma pasta local.
+      # Para subir a versão, troque os dois valores.
       - name: Instalar a ferramenta do NetSparkle
-        run: dotnet tool install NetSparkleUpdater.Tools.AppCastGenerator --version 2.9.0 --tool-path ferramenta
+        env:
+          FERRAMENTA: 2.9.0
+          RESUMO: 7e96f30f42105a28177bda3d0c6a66c5b1dc335cd9e9cc58351a03ed8314e965
+        run: |
+          nome=netsparkleupdater.tools.appcastgenerator
+          mkdir pacote
+          curl -fsSL -o "pacote/$nome.$FERRAMENTA.nupkg" \
+            "https://api.nuget.org/v3-flatcontainer/$nome/$FERRAMENTA/$nome.$FERRAMENTA.nupkg"
+          echo "$RESUMO *pacote/$nome.$FERRAMENTA.nupkg" | sha256sum -c -
+          printf '<configuration><packageSources><clear /><add key="local" value="pacote" /></packageSources></configuration>' > so-local.config
+          dotnet tool install NetSparkleUpdater.Tools.AppCastGenerator --version "$FERRAMENTA" \
+            --tool-path ferramenta --configfile so-local.config
+
+      # Uma versão assinada com a chave errada seria recusada por todo mundo: melhor parar antes.
+      - name: Conferir a chave
+        env:
+          CHAVE: ${{ secrets.CHAVE_ATUALIZACOES }}
+        run: |
+          if [ -z "$CHAVE" ]; then
+            echo "::error::Falta o segredo CHAVE_ATUALIZACOES no ambiente publicacao. O README explica como criar."
+            exit 1
+          fi
+          # A pública sai da privada (Ed25519): o prefixo é o cabeçalho que o openssl espera.
+          publica=$({ printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; printf '%s' "$CHAVE" | base64 -d; } \
+            | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64)
+          windows=$(sed -n 's:.*<ChaveAtualizacoes[^>]*>\(.*\)</ChaveAtualizacoes>.*:\1:p' Windows/Brisa.csproj)
+          if [ -z "$publica" ] || [ "$publica" != "$windows" ]; then
+            echo "::error::A chave pública no Brisa.csproj não é o par do segredo CHAVE_ATUALIZACOES."
+            exit 1
+          fi
 
       - name: Assinar
         env:
@@ -155,18 +211,32 @@ jobs:
           gh release upload "$TAG" saida/Brisa.exe --clobber
           gh release upload "$LISTAS" lista/appcast-windows.xml lista/appcast-windows.xml.signature --clobber
 
-  mac:
-    name: Mac
+  compilar-mac:
+    name: Compilar para Mac
     needs: mudancas
     if: needs.mudancas.outputs.mac == 'sim'
     runs-on: macos-26 # O Liquid Glass precisa do SDK do macOS 26.
-    permissions:
-      contents: write
+    defaults:
+      run:
+        working-directory: Mac
     env:
       VERSAO: ${{ needs.mudancas.outputs.mac-versao }}
-      TAG: mac-v${{ needs.mudancas.outputs.mac-versao }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # O Package.resolved do Xcode diz qual commit do Sparkle foi conferido. O swift build não o lê.
+      - name: Baixar e conferir o Sparkle
+        run: |
+          swift package resolve
+          esperado=$(plutil -extract pins.0.state.revision raw -o - \
+            Brisa.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
+          baixado=$(git -C .build/checkouts/Sparkle rev-parse HEAD)
+          if [ -z "$esperado" ] || [ "$baixado" != "$esperado" ]; then
+            echo "::error::O Sparkle baixado ($baixado) não é o conferido ($esperado)."
+            exit 1
+          fi
 
       - name: Gerar o Brisa.app
         run: |
@@ -176,6 +246,68 @@ jobs:
           bash build.sh --universal
           mkdir saida
           ditto -c -k --sequesterRsrc --keepParent build/Brisa.app saida/Brisa.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: Mac/saida/Brisa.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publicar-mac:
+    name: Publicar para Mac
+    needs: [mudancas, compilar-mac]
+    runs-on: macos-26
+    environment: publicacao
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: Mac
+    env:
+      VERSAO: ${{ needs.mudancas.outputs.mac-versao }}
+      TAG: mac-v${{ needs.mudancas.outputs.mac-versao }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac
+          path: Mac/saida
+
+      # O Package.resolved do Xcode diz qual commit do Sparkle foi conferido. O swift build não o lê.
+      - name: Baixar e conferir o Sparkle
+        run: |
+          swift package resolve
+          esperado=$(plutil -extract pins.0.state.revision raw -o - \
+            Brisa.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved)
+          baixado=$(git -C .build/checkouts/Sparkle rev-parse HEAD)
+          if [ -z "$esperado" ] || [ "$baixado" != "$esperado" ]; then
+            echo "::error::O Sparkle baixado ($baixado) não é o conferido ($esperado)."
+            exit 1
+          fi
+
+      # Uma versão assinada com a chave errada seria recusada por todo mundo: melhor parar antes.
+      - name: Conferir a chave
+        env:
+          CHAVE: ${{ secrets.CHAVE_ATUALIZACOES }}
+        run: |
+          if [ -z "$CHAVE" ]; then
+            echo "::error::Falta o segredo CHAVE_ATUALIZACOES no ambiente publicacao. O README explica como criar."
+            exit 1
+          fi
+          # A pública sai da privada (Ed25519). O openssl do macOS pode não conhecer esse tipo de chave.
+          printf '%s\n' 'import CryptoKit' 'import Foundation' \
+            'let texto = ProcessInfo.processInfo.environment["CHAVE"]!.trimmingCharacters(in: .whitespacesAndNewlines)' \
+            'let chave = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64Encoded: texto)!)' \
+            'print(chave.publicKey.rawRepresentation.base64EncodedString())' > "$RUNNER_TEMP/publica.swift"
+          publica=$(swift "$RUNNER_TEMP/publica.swift")
+          mac=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" Info.plist)
+          if [ -z "$publica" ] || [ "$publica" != "$mac" ]; then
+            echo "::error::A chave pública no Info.plist não é o par do segredo CHAVE_ATUALIZACOES."
+            exit 1
+          fi
 
       - name: Assinar
         env:
