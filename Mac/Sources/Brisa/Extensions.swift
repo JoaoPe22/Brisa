@@ -205,6 +205,9 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
     private func confirm(_ webExtension: WKWebExtension) -> Bool {
         var lines = webExtension.requestedPermissions.compactMap { Self.permissionNames[$0] }
         if let sites = describe(webExtension.allRequestedMatchPatterns) { lines.insert(sites, at: 0) }
+        // Sem uma explicação pronta, mostra o nome técnico: nada do que ela pede pode ficar de fora.
+        let others = webExtension.requestedPermissions.filter { Self.permissionNames[$0] == nil }.map(\.rawValue).sorted()
+        if !others.isEmpty { lines.append("Outras permissões: " + others.joined(separator: ", ")) }
         let message = lines.isEmpty ? "Ela não pede nenhuma permissão especial."
             : "Ela poderá:\n" + Set(lines).sorted().map { "• \($0)" }.joined(separator: "\n")
         return Dialogs.confirm("Adicionar “\(webExtension.displayName ?? "extensão")”?", message,

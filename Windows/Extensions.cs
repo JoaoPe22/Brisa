@@ -73,10 +73,16 @@ class ExtensionInfo
 
     static BitmapSource? ReadIcon(string folder, string path)
     {
-        // O caminho vem da extensão: não pode sair da pasta dela.
-        var file = Path.GetFullPath(Path.Combine(folder, path.TrimStart('/', '\\')));
-        var isInside = file.StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-        return isInside && File.Exists(file) ? Images.Decode(File.ReadAllBytes(file), 48) : null;
+        var file = FileInside(folder, path.TrimStart('/', '\\'));
+        return file != null && File.Exists(file) ? Images.Decode(File.ReadAllBytes(file), 48) : null;
+    }
+
+    /// O caminho vem da extensão: não pode sair da pasta dela. Um de rede (\\servidor) seria pior:
+    /// só de procurar o arquivo, o Windows mandaria as credenciais da pessoa a esse servidor.
+    static string? FileInside(string folder, params string[] parts)
+    {
+        var file = Path.GetFullPath(Path.Combine([folder, .. parts]));
+        return file.StartsWith(Path.GetFullPath(folder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? file : null;
     }
 
     /// "__MSG_appName__" → o texto no idioma da pessoa ou no padrão da extensão.
@@ -87,8 +93,8 @@ class ExtensionInfo
         var culture = CultureInfo.CurrentUICulture;
         foreach (var locale in new[] { culture.Name.Replace('-', '_'), culture.TwoLetterISOLanguageName, fallback, "en" })
         {
-            var file = Path.Combine(folder, "_locales", locale ?? "en", "messages.json");
-            if (!File.Exists(file)) continue;
+            var file = FileInside(folder, "_locales", locale ?? "en", "messages.json");
+            if (file is null || !File.Exists(file)) continue;
             using var json = JsonDocument.Parse(File.ReadAllText(file),
                 new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             foreach (var entry in json.RootElement.EnumerateObject())
@@ -226,9 +232,9 @@ class ExtensionManager
         try
         {
             var data = await Http.GetByteArrayAsync("https://clients2.google.com/service/update2/crx?response=redirect"
-                + $"&prodversion=140.0&acceptformat=crx2,crx3&x=id%3D{id}%26uc");
+                + $"&prodversion=140.0&acceptformat=crx3&x=id%3D{id}%26uc");
             await File.WriteAllBytesAsync(file, data);
-            await Install(file);
+            await Install(file, id);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException)
         {
@@ -247,8 +253,8 @@ class ExtensionManager
         Changed?.Invoke();
     }
 
-    /// Pasta com manifest.json, .zip ou .crx.
-    public async Task Install(string source)
+    /// Pasta com manifest.json, .zip ou .crx. `storeId` é a extensão que se esperava receber da loja.
+    public async Task Install(string source, string? storeId = null)
     {
         var item = new InstalledExtension { Folder = Guid.NewGuid().ToString("N") };
         var folder = PathOf(item);
@@ -257,7 +263,7 @@ class ExtensionManager
             if (Directory.Exists(source)) CopyFolder(source, folder);
             else
             {
-                using var zip = new ZipArchive(new MemoryStream(ZipData(await File.ReadAllBytesAsync(source))));
+                using var zip = new ZipArchive(new MemoryStream(Crx.Zip(await File.ReadAllBytesAsync(source), storeId)));
                 zip.ExtractToDirectory(folder);
             }
             // Assinatura da loja: o motor recusa pastas que começam com _, menos _locales.
@@ -280,17 +286,6 @@ class ExtensionManager
             Dialogs.Show("Não foi possível adicionar a extensão",
                 e is FileNotFoundException ? "Não há um manifest.json nesse lugar." : e.Message);
         }
-    }
-
-    /// Um .crx é um .zip com um cabeçalho na frente (versão 2 ou 3).
-    static byte[] ZipData(byte[] data)
-    {
-        if (!data.AsSpan().StartsWith("Cr24"u8)) return data;
-        if (data.Length < 16) throw new InvalidDataException("O arquivo está incompleto.");
-        long Number(int at) => BitConverter.ToUInt32(data, at);
-        var start = Number(4) == 3 ? 12 + Number(8) : 16 + Number(8) + Number(12);
-        if (start >= data.Length) throw new InvalidDataException("O arquivo está incompleto.");
-        return data[(int)start..];
     }
 
     static void CopyFolder(string from, string to)
@@ -352,12 +347,24 @@ class ExtensionManager
         ["clipboardWrite"] = "Escrever na área de transferência",
         ["clipboardRead"] = "Ler a área de transferência",
         ["history"] = "Ler e mudar o histórico",
+        ["debugger"] = "Controlar por completo as páginas abertas",
+        ["proxy"] = "Desviar o tráfego dos sites por outro servidor",
+        ["downloads"] = "Baixar arquivos e ver os downloads",
+        ["management"] = "Ver e desligar outras extensões",
+        ["privacy"] = "Mudar ajustes de privacidade do motor",
+        ["bookmarks"] = "Ler e mudar os favoritos",
+        ["geolocation"] = "Saber onde você está",
+        ["desktopCapture"] = "Capturar a tela",
+        ["tabCapture"] = "Capturar o conteúdo das abas",
     };
 
     static bool Confirm(ExtensionInfo info)
     {
         var lines = info.Permissions.Where(PermissionNames.ContainsKey).Select(p => PermissionNames[p]).ToList();
         if (Describe(info.Sites) is { } sites) lines.Insert(0, sites);
+        // Sem uma explicação pronta, mostra o nome técnico: nada do que ela pede pode ficar de fora.
+        var others = info.Permissions.Where(p => !PermissionNames.ContainsKey(p)).Distinct().Order().ToList();
+        if (others.Count > 0) lines.Add("Outras permissões: " + string.Join(", ", others));
         var message = lines.Count == 0
             ? "Ela não pede nenhuma permissão especial."
             : "Ela poderá:\n" + string.Join("\n", lines.Distinct().Select(l => $"• {l}"));
@@ -366,7 +373,9 @@ class ExtensionManager
 
     static string? Describe(List<string> sites)
     {
-        var hosts = sites.Select(s => s == "<all_urls>" ? "*" : s.Split("://")[^1].Split('/')[0]).Distinct().Order().ToList();
+        var hosts = sites.Select(s => s == "<all_urls>" ? "*"
+            : s.StartsWith("file:", StringComparison.OrdinalIgnoreCase) ? "arquivos deste computador"
+            : s.Split("://")[^1].Split('/')[0]).Distinct().Order().ToList();
         if (hosts.Count == 0) return null;
         if (hosts.Contains("*")) return "Ler e mudar seus dados em todos os sites";
         var more = hosts.Count > 5 ? $" e mais {hosts.Count - 5}" : "";
@@ -425,7 +434,9 @@ class ExtensionPopup : Window
             core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
-                store.NewTab(e.Uri);
+                // Abrir em aba é um carregamento feito pelo app, sem as travas do motor: só sites e páginas de extensão.
+                if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "chrome-extension")
+                    store.NewTab(e.Uri);
             };
             core.Navigate(address);
             view.Focus();
