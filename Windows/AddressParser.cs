@@ -5,7 +5,12 @@ namespace Brisa;
 /// Decide se o que foi digitado é um endereço ou uma pesquisa. Mesma regra do AddressParser.swift.
 static class AddressParser
 {
-    const string SearchBase = "https://www.google.com/search?q=";
+    /// O buscador escolhido nos Ajustes.
+    public static SearchEngine Engine { get; set; }
+
+    static string SearchBase => Engine == SearchEngine.DuckDuckGo
+        ? "https://duckduckgo.com/?q="
+        : "https://www.google.com/search?q=";
 
     static readonly string[] Schemes = ["http://", "https://", "file://", "about:"];
 

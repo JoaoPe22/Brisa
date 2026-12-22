@@ -2,313 +2,526 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
-using Microsoft.Web.WebView2.Core;
+using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 
 namespace Brisa;
 
+/// Só a interface: o que acontece com perfis e abas é decidido no BrowserStore.
 public partial class MainWindow : Window
 {
-    readonly Session session = Session.Load();
-    /// Um ambiente só: todas as abas dividem o mesmo processo principal do motor.
-    readonly Task<CoreWebView2Environment> environment = CoreWebView2Environment.CreateAsync(null, Session.EngineFolder);
-    readonly Stack<string> closedUrls = new();
-    /// Ctrl+T: o próximo endereço digitado abre numa aba nova.
-    bool opensNewTab;
+    const double Gap = 8, Corner = 10;
 
-    Space CurrentSpace => session.Spaces[session.Current];
-    Tab? CurrentTab => CurrentSpace.Tabs.ElementAtOrDefault(CurrentSpace.Selected);
+    readonly Preferences prefs;
+    readonly BrowserStore store;
+    readonly Updater updater = new();
+    readonly SidebarView sidebar;
+    readonly TopTabBar topTabs;
+    readonly FullScreen fullScreen;
+    /// Olha o mouse no modo foco: sobre a página, que é uma janela à parte, o WPF não o vê.
+    readonly DispatcherTimer peekTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    /// Olha o Ctrl enquanto as abas recentes estão na tela: soltá-lo na página não chega aqui.
+    readonly DispatcherTimer controlTimer = new() { Interval = TimeSpan.FromMilliseconds(30) };
+    SwitcherWindow? switcher;
+    CommandBar? commandBar;
+    SettingsWindow? settings;
+    /// Aba cujos dados estão na tela.
+    Tab? shownTab;
+    /// Aba que pediu a tela inteira para um vídeo ou jogo.
+    Tab? fullScreenTab;
+    /// Quem pediu para fechar a janela foi a pessoa, e não uma página.
+    bool canClose;
+    double swipe;
+    DateTime lastSwipe;
 
-    public MainWindow()
+    internal Commands Commands { get; }
+
+    public MainWindow(Preferences prefs)
     {
         InitializeComponent();
-        AddressParser.Check();
-        if (session.Spaces.Count == 0) session.Spaces.Add(new Space());
-        session.Current = Math.Clamp(session.Current, 0, session.Spaces.Count - 1);
-        ShowSpace();
-    }
+        this.prefs = prefs;
+        store = new BrowserStore(prefs);
+        Commands = new(store, this);
+        fullScreen = new(this);
+        sidebar = new(store, this);
+        topTabs = new(store, this);
+        LeftHeader.Setup(store, () => EditAddress(LeftHeader.DataContext as Tab), OpenSettings,
+             onToggleTabs: () => prefs.TabsVisible = !prefs.TabsVisible);
+        RightHeader.Setup(store, () => EditAddress(RightHeader.DataContext as Tab), OpenSettings);
 
-    // MARK: Perfis
+        store.ViewCreated += OnViewCreated;
+        store.ViewReady += OnViewReady;
+        store.ViewReleased += OnViewReleased;
+        store.Changed += ShowSelection;
+        store.LittleOpened += little => new LittleWindow(store, this, little).Show();
+        store.LittleClosed += little => LittleOf(little.Tab)?.Close();
+        store.FullScreenChanged += OnPageFullScreen;
+        store.MainWindowNeeded += BringToFront;
+        store.ShowMessage = message => Dialogs.Show("Brisa", message);
+        store.Extensions.Changed += ShowSelection;
+        prefs.PropertyChanged += OnPreferenceChanged;
 
-    void ShowSpace()
-    {
-        var color = (Color)ColorConverter.ConvertFromString(CurrentSpace.Color);
-        Sidebar.Background = new SolidColorBrush(Color.FromArgb(0x26, color.R, color.G, color.B));
-        SpaceName.Text = CurrentSpace.Name;
-        TabList.ItemsSource = CurrentSpace.Tabs;
-        RefreshSpaceBar();
-        Show(CurrentTab);
-    }
-
-    void RefreshSpaceBar()
-    {
-        SpaceBar.Children.Clear();
-        foreach (var space in session.Spaces)
+        PreviewKeyDown += Commands.OnKey;
+        Deactivated += (_, _) => peekTimer.Stop();
+        Activated += (_, _) => peekTimer.IsEnabled = !prefs.TabsVisible;
+        peekTimer.Tick += (_, _) => UpdatePeek();
+        controlTimer.Tick += (_, _) => { if (!Native.IsControlDown) store.CommitSwitcher(); };
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnWindowsPreferenceChanged;
+        Application.Current.Deactivated += (_, _) => store.CommitSwitcher();
+        Application.Current.SessionEnding += (_, _) =>
         {
-            var dot = new System.Windows.Shapes.Ellipse
-            {
-                Width = 14,
-                Height = 14,
-                Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(space.Color)),
-            };
-            var button = new Button { Content = dot, ToolTip = space.Name, Opacity = space == CurrentSpace ? 1 : 0.4 };
-            button.Click += (_, _) =>
-            {
-                session.Current = session.Spaces.IndexOf(space);
-                ShowSpace();
-            };
-            if (session.Spaces.Count > 1)
-            {
-                var delete = new MenuItem { Header = "Apagar perfil" };
-                delete.Click += (_, _) => DeleteSpace(space);
-                button.ContextMenu = new ContextMenu { Items = { delete } };
-            }
-            SpaceBar.Children.Add(button);
-        }
-
-        var add = new Button { Content = "+", ToolTip = "Novo perfil, com logins próprios" };
-        add.Click += (_, _) => AddSpace();
-        SpaceBar.Children.Add(add);
-    }
-
-    void AddSpace()
-    {
-        session.Spaces.Add(new Space
-        {
-            Name = $"Perfil {session.Spaces.Count + 1}",
-            Color = Space.Colors[session.Spaces.Count % Space.Colors.Length],
-            HasOwnLogins = true,
-        });
-        session.Current = session.Spaces.Count - 1;
-        ShowSpace();
-        SpaceName.Focus();
-        SpaceName.SelectAll();
-        session.Save();
-    }
-
-    void DeleteSpace(Space space)
-    {
-        var answer = MessageBox.Show(
-            $"Apagar o perfil “{space.Name}” e fechar as abas dele?", "Brisa", MessageBoxButton.OKCancel);
-        if (answer != MessageBoxResult.OK) return;
-
-        // ponytail: os logins só são apagados se alguma aba do perfil estiver carregada;
-        // senão ficam em EngineFolder. Para sempre apagar, carregar uma WebView2 do perfil aqui.
-        if (space.HasOwnLogins)
-            space.Tabs.Select(t => t.View?.CoreWebView2).FirstOrDefault(c => c != null)?.Profile.Delete();
-        foreach (var tab in space.Tabs) Unload(tab);
-
-        var current = CurrentSpace;
-        session.Spaces.Remove(space);
-        session.Current = Math.Max(0, session.Spaces.IndexOf(current));
-        ShowSpace();
-        session.Save();
-    }
-
-    void OnSpaceRenamed(object sender, TextChangedEventArgs e)
-    {
-        CurrentSpace.Name = SpaceName.Text;
-        RefreshSpaceBar();
-    }
-
-    // MARK: Abas
-
-    /// Mostra a aba (carregando-a, se preciso) e esconde as outras. Sem aba, espera um endereço.
-    void Show(Tab? tab)
-    {
-        CurrentSpace.Selected = tab is null ? -1 : CurrentSpace.Tabs.IndexOf(tab);
-        TabList.SelectedItem = tab;
-        Address.Text = tab?.Url ?? "";
-        if (tab is { View: null }) _ = Load(tab, CurrentSpace);
-
-        foreach (WebView2 view in Pages.Children)
-        {
-            var visible = view == tab?.View;
-            view.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            // Abas escondidas pedem ao motor para gastar menos memória.
-            if (view.CoreWebView2 is { } core)
-                core.MemoryUsageTargetLevel = visible
-                    ? CoreWebView2MemoryUsageTargetLevel.Normal
-                    : CoreWebView2MemoryUsageTargetLevel.Low;
-        }
-
-        opensNewTab = tab is null;
-        if (tab is null) Address.Focus();
-    }
-
-    async Task<CoreWebView2?> Load(Tab tab, Space space)
-    {
-        var view = new WebView2();
-        tab.View = view;
-        Pages.Children.Add(view);
-        try
-        {
-            var env = await environment;
-            var options = env.CreateCoreWebView2ControllerOptions();
-            // Perfis com logins próprios têm cookies e dados separados; os outros dividem o padrão.
-            if (space.HasOwnLogins) options.ProfileName = space.Id.ToString("N");
-            await view.EnsureCoreWebView2Async(env, options);
-        }
-        catch (WebView2RuntimeNotFoundException)
-        {
-            MessageBox.Show(
-                "Falta o WebView2 Runtime, da Microsoft. Baixe em https://go.microsoft.com/fwlink/p/?LinkId=2124703",
-                "Brisa");
-            return null;
-        }
-        catch (Exception) when (tab.View != view)
-        {
-            return null; // A aba foi fechada enquanto carregava.
-        }
-        if (tab.View != view) return null;
-
-        var core = view.CoreWebView2;
-        core.DocumentTitleChanged += (_, _) =>
-            tab.Title = core.DocumentTitle is { Length: > 0 } title ? title : core.Source;
-        core.SourceChanged += (_, _) =>
-        {
-            tab.Url = core.Source;
-            if (tab == CurrentTab && !Address.IsKeyboardFocused) Address.Text = core.Source;
-            session.Save();
+            // O Windows está desligando: não há tempo para perguntas.
+            canClose = true;
+            store.SaveAll();
         };
-        core.NewWindowRequested += (_, e) => OpenPopup(tab, space, e);
-        if (tab.Url is { } url) core.Navigate(url);
-        return core;
+
+        if (!Native.Restore(this, prefs.WindowBounds)) WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        if (prefs.IsMaximized) WindowState = WindowState.Maximized;
+        PlaceTabs();
     }
 
-    /// Pop-ups e links com target=_blank viram uma aba ao lado da de origem, ainda ligada a ela:
-    /// logins em pop-up continuam funcionando.
-    async void OpenPopup(Tab opener, Space space, CoreWebView2NewWindowRequestedEventArgs e)
+    /// Chamado com a janela já na tela, para as páginas terem onde nascer.
+    public void Start()
     {
-        var deferral = e.GetDeferral();
-        var tab = new Tab { Title = e.Uri };
-        space.Tabs.Insert(space.Tabs.IndexOf(opener) + 1, tab);
-        var loading = Load(tab, space); // Sem Url: a WebView2 do pop-up não pode navegar antes.
-        space.Selected = space.Tabs.IndexOf(tab);
-        session.Current = session.Spaces.IndexOf(space);
-        ShowSpace();
-        if (await loading is { } core) e.NewWindow = core;
-        e.Handled = true;
-        deferral.Complete();
+        store.Start();
+        updater.Start(prefs, Quit);
+        if (store.SelectedTab is null) OpenCommand(CommandMode.NewTab);
     }
 
-    void NewTab(string url)
+    protected override void OnSourceInitialized(EventArgs e)
     {
-        var tab = new Tab { Url = url, Title = url };
-        CurrentSpace.Tabs.Add(tab);
-        Show(tab);
+        base.OnSourceInitialized(e);
+        ((HwndSource)PresentationSource.FromVisual(this)!).AddHook(OnWindowMessage);
+        PaintWindow();
     }
 
-    void StartNewTab()
+    static LittleWindow? LittleOf(Tab tab) => Application.Current.Windows.OfType<LittleWindow>().FirstOrDefault(w => w.Little.Tab == tab);
+
+    // MARK: Páginas
+
+    void OnViewCreated(Tab tab, WebView2 view)
     {
-        opensNewTab = true;
-        Address.Text = "";
-        Address.Focus();
+        // Menus do WPF não sabem de cliques na página.
+        view.GotFocus += (_, _) => Ui.CloseMenu();
+        // Toda página nasce nesta janela, mesmo a da janela rápida: o motor a prende à janela em que
+        // nasceu, e ela morreria com a rápida ao ser levada para um perfil.
+        view.Visibility = Visibility.Hidden;
+        view.SizeChanged += OnPageResized;
+        Grid.SetRow(view, 1);
+        Pages.Children.Add(view);
     }
 
-    void Close(Tab tab)
+    void OnViewReady(Tab tab, WebView2 view)
     {
-        var index = CurrentSpace.Tabs.IndexOf(tab);
-        if (index < 0) return;
-        if (tab.Url is { } url) closedUrls.Push(url);
-        CurrentSpace.Tabs.RemoveAt(index);
-        Unload(tab);
-        var tabs = CurrentSpace.Tabs;
-        Show(tabs.Count == 0 ? null : tabs[Math.Min(index, tabs.Count - 1)]);
-        session.Save();
+        if (store.LittleOf(tab) is null || LittleOf(tab) is not { } little) return;
+        OnViewReleased(tab, view);
+        little.Host(view);
     }
 
-    void Unload(Tab tab)
+    void OnViewReleased(Tab tab, WebView2 view)
     {
-        if (tab.View is not { } view) return;
-        tab.View = null;
+        view.SizeChanged -= OnPageResized;
         Pages.Children.Remove(view);
-        view.Dispose();
+        LittleOf(tab)?.Unhost(view);
     }
 
-    void Cycle(int step)
+    void OnPageResized(object sender, SizeChangedEventArgs e) => Round((WebView2)sender);
+
+    void Round(WebView2 view) => Native.Round(view, prefs.FloatingPage && fullScreenTab is null ? Corner : 0);
+
+    /// Mostra o perfil e a aba escolhidos e esconde as outras páginas. Sem aba, oferece uma nova.
+    void ShowSelection()
     {
-        var tabs = CurrentSpace.Tabs;
-        if (tabs.Count > 0) Show(tabs[((CurrentSpace.Selected + step) % tabs.Count + tabs.Count) % tabs.Count]);
+        var space = store.CurrentSpace;
+        var previous = shownTab;
+        shownTab = store.SelectedTab;
+        if (fullScreenTab != null && !store.IsShowing(fullScreenTab)) OnPageFullScreen(fullScreenTab, false);
+
+        var pair = shownTab is null ? null : space.PairOf(shownTab);
+        var left = pair?.Left ?? shownTab;
+        LayOut(left, pair?.Right);
+        LeftHeader.Show(left, store.FindingTab == left);
+        RightHeader.Show(pair?.Right, store.FindingTab == pair?.Right);
+
+        if (prefs.TabLayout == TabLayout.Sidebar) sidebar.Refresh();
+        else topTabs.Refresh();
+        ShowEmptyPage(space);
+        PaintWindow();
+        ShowSwitcher();
+        Title = shownTab is null ? "Brisa" : $"{shownTab.Title} - Brisa";
+        foreach (var little in Application.Current.Windows.OfType<LittleWindow>()) little.Refresh();
+
+        if (shownTab == previous) return;
+        if (previous != null) previous.PropertyChanged -= OnShownTabChanged;
+        if (shownTab != null) shownTab.PropertyChanged += OnShownTabChanged;
+        if (IsActive && !store.IsFollowingFocus) FocusPage();
+    }
+
+    void OnShownTabChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(Tab.Title):
+                Title = $"{shownTab?.Title} - Brisa";
+                break;
+            case nameof(Tab.View) when shownTab?.View != null && IsActive:
+                // A página acabou de nascer: aparece no lugar dela já com o teclado.
+                Dispatcher.BeginInvoke(ShowSelection);
+                Dispatcher.BeginInvoke(FocusPage);
+                break;
+        }
+    }
+
+    /// Põe cada página no lugar: uma só, ou duas com um espaço arrastável no meio.
+    void LayOut(Tab? left, Tab? right)
+    {
+        var isSplit = right != null && fullScreenTab is null;
+        if (isSplit && RightColumn.Width.Value == 0)
+        {
+            GapColumn.Width = new(Gap);
+            LeftColumn.Width = RightColumn.Width = new(1, GridUnitType.Star);
+        }
+        else if (!isSplit)
+        {
+            LeftColumn.Width = new(1, GridUnitType.Star);
+            GapColumn.Width = RightColumn.Width = new(0);
+        }
+        // Nenhuma das páginas some ao arrastar o meio.
+        LeftColumn.MinWidth = RightColumn.MinWidth = isSplit ? 160 : 0;
+        Splitter.Visibility = isSplit ? Visibility.Visible : Visibility.Collapsed;
+
+        var isAlone = fullScreenTab != null;
+        LeftHeader.Visibility = isAlone || left is null ? Visibility.Collapsed : Visibility.Visible;
+        RightHeader.Visibility = isSplit ? Visibility.Visible : Visibility.Collapsed;
+        LeftHeader.ShowsToolbar = RightHeader.ShowsToolbar = prefs.ShowsToolbar;
+
+        var margin = prefs.FloatingPage && !isAlone ? Gap : 0;
+        var hasTop = prefs is { TabsVisible: true, TabLayout: TabLayout.Top };
+        var hasSide = prefs is { TabsVisible: true, TabLayout: TabLayout.Sidebar };
+        Pages.Margin = new(hasSide ? 0 : margin, hasTop || prefs.ShowsToolbar ? 0 : margin, margin, margin);
+        LeftHeader.Margin = RightHeader.Margin = prefs.FloatingPage ? default : new(Gap, 0, Gap, 0);
+
+        FocusFrame.Visibility = isSplit ? Visibility.Visible : Visibility.Collapsed;
+        FocusFrame.BorderBrush = store.CurrentSpace.Brush;
+        FocusFrame.CornerRadius = new(prefs.FloatingPage ? Corner + 2 : 0);
+        Grid.SetColumn(FocusFrame, shownTab == right ? 2 : 0);
+
+        foreach (var view in Pages.Children.OfType<WebView2>())
+        {
+            var isShown = isAlone ? view == fullScreenTab!.View : view == left?.View || (isSplit && view == right!.View);
+            Grid.SetColumn(view, isSplit && view == right!.View ? 2 : 0);
+            view.Margin = new(isSplit && isShown ? 2 : 0);
+            view.Visibility = isShown ? Visibility.Visible : Visibility.Hidden;
+            if (isShown) Round(view);
+        }
+    }
+
+    void ShowEmptyPage(Space space)
+    {
+        EmptyPage.Visibility = shownTab is null ? Visibility.Visible : Visibility.Collapsed;
+        if (shownTab != null) return;
+        EmptyBadge.Content = Ui.Badge(space, 52);
+        EmptyName.Text = space.Name;
+        EmptyPrivate.Visibility = space.IsPrivate ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void FocusPage()
+    {
+        if (commandBar != null || store.IsFinding) return;
+        if (shownTab?.View is { } view) view.Focus();
+        else Root.Focus();
+    }
+
+    // MARK: Lugar das abas
+
+    void PlaceTabs()
+    {
+        var isSidebar = prefs.TabLayout == TabLayout.Sidebar;
+        Peek.IsOpen = false;
+        SideSlot.Content = TopSlot.Content = PeekSlot.Content = null;
+        var isVisible = prefs.TabsVisible && fullScreenTab is null;
+        FrameworkElement tabs = isSidebar ? sidebar : topTabs;
+        if (!isVisible) PeekSlot.Content = tabs;
+        else
+        {
+            (isSidebar ? SideSlot : TopSlot).Content = tabs;
+            if (IsLoaded && fullScreenTab is null) Ui.Appear(tabs, prefs, fromX: isSidebar ? -30 : 0, fromY: isSidebar ? 0 : -20);
+        }
+        peekTimer.IsEnabled = !prefs.TabsVisible && IsActive;
+    }
+
+    /// Modo foco: encostar o mouse na borda revela as abas; tirá-lo de cima delas as esconde.
+    void UpdatePeek()
+    {
+        if (prefs.TabsVisible || fullScreenTab != null || WindowState == WindowState.Minimized) return;
+        var isSidebar = prefs.TabLayout == TabLayout.Sidebar;
+        var mouse = Native.CursorIn(Root);
+        if (!Peek.IsOpen)
+        {
+            var isInside = mouse.X >= -1 && mouse.Y >= -1 && mouse.X <= Root.ActualWidth && mouse.Y <= Root.ActualHeight;
+            if (!isInside || (isSidebar ? mouse.X : mouse.Y) > 7) return;
+            PeekFrame.Background = WindowBrush(store.CurrentSpace);
+            PeekFrame.Width = isSidebar ? SidebarView.SidebarWidth : Root.ActualWidth - 16;
+            PeekFrame.Height = isSidebar ? Root.ActualHeight - 16 : topTabs.Height;
+            Peek.PopupAnimation = prefs.Animates ? System.Windows.Controls.Primitives.PopupAnimation.Slide : System.Windows.Controls.Primitives.PopupAnimation.None;
+            Peek.IsOpen = true;
+            return;
+        }
+        var isOver = mouse.X >= -4 && mouse.Y >= -4 && mouse.X <= PeekFrame.Width + 12 && mouse.Y <= PeekFrame.Height + 12;
+        var isBusy = Ui.OpenMenus > 0 || Native.IsMouseDown;
+        if (!isOver && !isBusy) Peek.IsOpen = false;
+    }
+
+    internal Button MenuButton()
+    {
+        var button = Ui.IconButton("\uE712", "Menu (Alt+F)", () => { });
+        button.VerticalAlignment = VerticalAlignment.Center;
+        button.Click += (_, _) => Ui.Open(Commands.Menu(updater), button);
+        return button;
+    }
+
+    /// Alt+F: funciona mesmo com as abas escondidas.
+    internal void OpenMenu()
+    {
+        var menu = Commands.Menu(updater);
+        Ui.Open(menu, Pages, System.Windows.Controls.Primitives.PlacementMode.Relative);
+    }
+
+    // MARK: Aparência
+
+    void OnPreferenceChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(Preferences.TabLayout) or nameof(Preferences.TabsVisible):
+                PlaceTabs();
+                break;
+            case nameof(Preferences.Theme):
+                App.ApplyTheme(prefs);
+                store.ApplyThemeToPages();
+                break;
+            case nameof(Preferences.SearchEngine):
+                AddressParser.Engine = prefs.SearchEngine;
+                break;
+            case nameof(Preferences.HistoryDays):
+                store.ExpireHistory();
+                break;
+        }
+        ShowSelection();
+    }
+
+    /// O Windows trocou entre claro e escuro: a cor da janela é calculada, então precisa ser refeita.
+    void OnWindowsPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e) =>
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, ShowSelection);
+
+    /// Fundo da janela, levemente tingido com a cor do perfil.
+    internal Brush WindowBrush(Space space)
+    {
+        var (start, end) = WindowColors(space);
+        return new LinearGradientBrush(start, end, new Point(0, 0), new Point(1, 1));
+    }
+
+    (Color Start, Color End) WindowColors(Space space)
+    {
+        var plain = TryFindResource("SolidBackgroundFillColorBase") as Color?
+                    ?? (TryFindResource("SolidBackgroundFillColorBaseBrush") as SolidColorBrush)?.Color ?? SystemColors.WindowColor;
+        if (!prefs.TintWindow && !space.IsPrivate) return (plain, plain);
+        var tint = space.Tint;
+        Color Mix(float amount) => Color.FromRgb(
+            (byte)(plain.R + (tint.R - plain.R) * amount), (byte)(plain.G + (tint.G - plain.G) * amount), (byte)(plain.B + (tint.B - plain.B) * amount));
+        return space.IsPrivate ? (Mix(0.6f), Mix(0.45f)) : (Mix(0.30f), Mix(0.14f));
+    }
+
+    void PaintWindow()
+    {
+        Background = WindowBrush(store.CurrentSpace);
+        Native.SetTitleBarColor(this, WindowColors(store.CurrentSpace).Start);
+    }
+
+    // MARK: Tela cheia
+
+    internal void ToggleFullScreen() => fullScreen.Set(!fullScreen.IsOn);
+
+    /// Estava em tela cheia antes de a página pedir?
+    bool wasFullScreen;
+
+    void OnPageFullScreen(Tab tab, bool isOn)
+    {
+        if (LittleOf(tab) is { } little)
+        {
+            little.SetPageFullScreen(isOn);
+            return;
+        }
+        if (isOn == (fullScreenTab != null)) return;
+        if (isOn) wasFullScreen = fullScreen.IsOn;
+        fullScreenTab = isOn ? tab : null;
+        fullScreen.Set(isOn || wasFullScreen);
+        PlaceTabs();
+        ShowSelection();
+    }
+
+    // MARK: Barra de comandos
+
+    internal void OpenCommand(CommandMode mode, Tab? edited = null)
+    {
+        BringToFront();
+        commandBar?.Close();
+        Peek.IsOpen = false;
+        var text = mode == CommandMode.EditAddress ? (edited ?? store.SelectedTab)?.Url ?? "" : "";
+        var bar = commandBar = new CommandBar(store, this, mode, text);
+        bar.Closed += (_, _) => { if (commandBar == bar) commandBar = null; };
+        bar.Submitted += input =>
+        {
+            commandBar = null;
+            if (AddressParser.Url(input) is { } url) Open(url, mode);
+            FocusPage();
+        };
+        bar.Chosen += suggestion =>
+        {
+            commandBar = null;
+            if (suggestion.Tab is { } tab) store.Select(tab);
+            else Open(suggestion.Entry!.Url, mode);
+            FocusPage();
+        };
+        bar.Cancelled += () =>
+        {
+            commandBar = null;
+            if (IsActive) FocusPage();
+        };
+        bar.Show();
+    }
+
+    void Open(string url, CommandMode mode)
+    {
+        if (mode == CommandMode.EditAddress) store.Navigate(url);
+        else store.NewTab(url);
+    }
+
+    /// Ctrl+L, ou clique no endereço de uma das páginas divididas: ela passa a ser a escolhida.
+    internal void EditAddress(Tab? pane = null)
+    {
+        if (pane != null && pane != store.SelectedTab) store.Select(pane);
+        OpenCommand(store.SelectedTab is null ? CommandMode.NewTab : CommandMode.EditAddress);
+    }
+
+    internal void FocusFind() => (store.FindingTab == RightHeader.DataContext ? RightHeader : LeftHeader).FocusFind();
+
+    void ShowSwitcher()
+    {
+        if (store.Switcher is { } state)
+        {
+            switcher ??= new SwitcherWindow(this);
+            switcher.Show(state);
+            controlTimer.Start();
+            return;
+        }
+        controlTimer.Stop();
+        switcher?.Close();
+        switcher = null;
+    }
+
+    // MARK: Janelas
+
+    internal void OpenSettings() => OpenSettings(SettingsPane.General);
+
+    internal void OpenSettings(SettingsPane pane)
+    {
+        if (settings is null)
+        {
+            settings = new SettingsWindow(store, this, updater) { Owner = this };
+            settings.Closed += (_, _) =>
+            {
+                settings = null;
+                // Depois de um aviso aberto nos ajustes, o Windows entregaria o foco a outro app.
+                Activate();
+            };
+            settings.Show();
+        }
+        settings.Open(pane);
+        settings.Activate();
+    }
+
+    internal void BringToFront()
+    {
+        if (WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(this);
+        Activate();
+    }
+
+    /// Links clicados em outros programas, ou nada: aí só vem para a frente.
+    internal void OpenFromOutside(List<string> links)
+    {
+        if (links.Count > 0 && prefs.LinksInLittleWindow)
+        {
+            foreach (var link in links) store.OpenLittle(link);
+            return;
+        }
+        commandBar?.Close();
+        foreach (var link in links) store.NewTab(link);
+        BringToFront();
     }
 
     // MARK: Eventos da janela
 
-    void OnAddressKey(object sender, KeyEventArgs e)
+    void OnNewTab(object sender, RoutedEventArgs e) => OpenCommand(CommandMode.NewTab);
+
+    /// Deslizar na horizontal (dois dedos no touchpad) sobre a barra lateral troca de perfil.
+    IntPtr OnWindowMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (e.Key == Key.Escape)
+        const int horizontalWheel = 0x020E;
+        if (message != horizontalWheel || !sidebar.IsMouseOver || SideSlot.Content != sidebar) return IntPtr.Zero;
+        handled = true;
+        // Um gesto troca um perfil só: o próximo começa depois de uma pausa.
+        var now = DateTime.UtcNow;
+        if (now - lastSwipe > TimeSpan.FromMilliseconds(300)) swipe = 0;
+        lastSwipe = now;
+        if (double.IsNaN(swipe)) return IntPtr.Zero;
+        swipe += (short)(wParam.ToInt64() >> 16);
+        if (Math.Abs(swipe) < 120) return IntPtr.Zero;
+        store.CycleSpace(swipe > 0 ? 1 : -1);
+        swipe = double.NaN;
+        return IntPtr.Zero;
+    }
+
+    /// O controle da WebView2 manda fechar a janela inteira quando uma página chama window.close(),
+    /// e pode fazer isso antes de o WebDelegate saber. A janela espera esse aviso para decidir.
+    void OnClosing(object? sender, CancelEventArgs e)
+    {
+        store.Save();
+        SaveBounds();
+        if (canClose) return;
+        e.Cancel = true;
+        if (store.IsPageClosing) return;
+        Dispatcher.BeginInvoke(() =>
         {
-            opensNewTab = false;
-            Address.Text = CurrentTab?.Url ?? "";
-            CurrentTab?.View?.Focus();
-            e.Handled = true;
-            return;
-        }
-        if (e.Key != Key.Enter || AddressParser.Url(Address.Text) is not { } url) return;
-        e.Handled = true;
-
-        if (opensNewTab || CurrentTab is not { } tab)
-        {
-            NewTab(url);
-        }
-        else
-        {
-            tab.Url = url;
-            tab.View?.CoreWebView2?.Navigate(url); // Ainda carregando: Load navega para tab.Url.
-        }
-        opensNewTab = false;
-        CurrentTab?.View?.Focus();
+            if (store.IsPageClosing) return;
+            if (store.Downloads.HasRunning
+                && !Dialogs.Confirm("Há downloads em andamento", "Se você sair agora, eles serão cancelados.", "Sair")) return;
+            canClose = true;
+            Close();
+        });
     }
 
-    void OnKey(object sender, KeyEventArgs e)
+    /// Fecha sem perguntas: a pessoa já aceitou instalar a versão nova.
+    void Quit()
     {
-        // Só Ctrl (com ou sem Shift): Ctrl+Alt é o AltGr de teclados como o ABNT2.
-        if ((Keyboard.Modifiers & ~ModifierKeys.Shift) != ModifierKeys.Control) return;
-        var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
-
-        switch (e.Key)
-        {
-            case Key.T when shift:
-                if (closedUrls.TryPop(out var url)) NewTab(url);
-                break;
-            case Key.T:
-                StartNewTab();
-                break;
-            case Key.W:
-                if (CurrentTab is { } tab) Close(tab);
-                break;
-            case Key.L:
-                Address.Focus();
-                Address.SelectAll();
-                break;
-            case Key.Tab:
-                Cycle(shift ? -1 : 1);
-                break;
-            default:
-                return;
-        }
-        e.Handled = true;
+        canClose = true;
+        Close();
     }
 
-    void OnTabSelected(object sender, SelectionChangedEventArgs e)
+    void SaveBounds()
     {
-        if (TabList.SelectedItem is Tab tab && tab != CurrentTab) Show(tab);
+        if (fullScreen.IsOn || RestoreBounds is not { IsEmpty: false } bounds) return;
+        prefs.IsMaximized = WindowState == WindowState.Maximized;
+        prefs.WindowBounds = [bounds.Left, bounds.Top, bounds.Width, bounds.Height];
+        prefs.Save();
     }
 
-    void OnTabMouseDown(object sender, MouseButtonEventArgs e)
+    protected override void OnClosed(EventArgs e)
     {
-        if (e.ChangedButton == MouseButton.Middle && ((FrameworkElement)sender).DataContext is Tab tab) Close(tab);
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnWindowsPreferenceChanged;
+        store.SaveAll();
+        base.OnClosed(e);
     }
-
-    void OnCloseTab(object sender, RoutedEventArgs e)
-    {
-        if (((FrameworkElement)sender).DataContext is Tab tab) Close(tab);
-    }
-
-    void OnNewTab(object sender, RoutedEventArgs e) => StartNewTab();
-    void OnBack(object sender, RoutedEventArgs e) => CurrentTab?.View?.CoreWebView2?.GoBack();
-    void OnForward(object sender, RoutedEventArgs e) => CurrentTab?.View?.CoreWebView2?.GoForward();
-    void OnReload(object sender, RoutedEventArgs e) => CurrentTab?.View?.CoreWebView2?.Reload();
-    void OnClosing(object? sender, CancelEventArgs e) => session.Save();
 }

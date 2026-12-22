@@ -10,7 +10,8 @@ Edge (Chromium), que já vem no Windows 10 e 11.
 
 ## Abrir e rodar
 
-No Visual Studio, abra `Brisa.csproj` e rode com F5. Na primeira vez ele baixa o pacote do WebView2.
+No Visual Studio, abra `Brisa.csproj` e rode com F5. Na primeira vez ele baixa os
+pacotes do WebView2 e do NetSparkle.
 
 Pelo terminal, nesta pasta:
 
@@ -18,8 +19,14 @@ Pelo terminal, nesta pasta:
 dotnet run
 ```
 
-Na versão de depuração, o Brisa confere ao abrir a regra que separa endereço de pesquisa e para se
-ela estiver errada.
+Na versão de depuração, o Brisa confere ao abrir as regras que separam endereço de pesquisa e que
+leem as listas do bloqueador, e para se uma delas estiver errada.
+
+Para testar sem mexer nas suas abas e logins, aponte os dados para outra pasta:
+
+```powershell
+$env:BRISA_DADOS = "$env:TEMP\brisa-teste"; dotnet run
+```
 
 ## Gerar o .exe
 
@@ -32,30 +39,101 @@ porque leva o .NET junto. Para PCs com processador ARM, troque `win-x64` por `wi
 
 ## O que já tem
 
-- Abas na barra lateral, carregadas só quando abertas; as escondidas pedem ao motor para gastar menos memória
-- Barra de endereço com a mesma regra do Mac para decidir entre endereço e pesquisa (Google)
-- Perfis com cor própria; os perfis novos têm logins e cookies separados
-- Pop-ups e links em nova janela abrem como aba ao lado
-- Sessão salva e restaurada
-- Busca na página, impressão, zoom, downloads e inspetor vêm do próprio WebView2 (Ctrl+F, Ctrl+P, Ctrl+roda, F12)
+- **Abas** na barra lateral ou no topo, com fixadas em grade ou lista, arrastar para reordenar, abas recentes com miniaturas (Ctrl+Tab) e suspensão das paradas
+- **Dividir tela**: arraste uma aba e solte sobre outra, ou use Ctrl+Shift+=
+- **Perfis** com cor, ícone e, se quiser, logins próprios; navegação anônima, que não é salva
+- **Janela rápida** para links de outros apps, com opção de levar a página para o perfil
+- **Barra de comandos** com histórico e abas abertas, usando Google ou DuckDuckGo
+- **Bloqueador** com EasyList e EasyPrivacy, que o escudo desliga por site
+- **Extensões** da Chrome Web Store, de um arquivo `.zip`/`.crx` ou de uma pasta
+- **Busca na página**, histórico, downloads na lista de abas, impressão, zoom, inspetor e código-fonte
+- **Modo foco**, tela cheia, tema claro ou escuro e janela na cor do perfil
+- **Importar links**, exportar abas em Markdown e limpar os dados de um perfil
+- **Navegador padrão**, em **Ajustes > Geral**
+- **Atualizações automáticas** pelo GitHub
 
 ## Atalhos
 
+O menu **⋯** (Alt+F) mostra todos os comandos, e **Ajustes** tem a lista completa.
+
 | Ação | Atalho |
 |---|---|
-| Nova aba | Ctrl+T |
-| Fechar / reabrir aba | Ctrl+W ou botão do meio / Ctrl+Shift+T |
-| Próxima aba / aba anterior | Ctrl+Tab / Ctrl+Shift+Tab |
-| Ir para endereço | Ctrl+L |
-| Voltar / avançar | Alt+← / Alt+→ |
-| Recarregar | F5 |
+| Nova aba | Ctrl+T ou Ctrl+N |
+| Fechar / reabrir aba | Ctrl+W, Ctrl+F4 ou botão do meio / Ctrl+Shift+T |
+| Fechar abas não fixadas | Ctrl+Shift+K |
+| Fixar ou desafixar aba | Ctrl+D |
+| Dividir tela / desfazer | Ctrl+Shift+= |
+| Próxima aba | Ctrl+Alt+↓, Ctrl+PgDn ou Ctrl+Shift+] |
+| Aba anterior | Ctrl+Alt+↑, Ctrl+PgUp ou Ctrl+Shift+[ |
+| Abas recentes (segure Ctrl) | Ctrl+Tab / Ctrl+Shift+Tab |
+| Aba 1 a 8 / última | Ctrl+1 a Ctrl+8 / Ctrl+9 |
+| Abrir link em segundo plano / em nova aba | Ctrl+clique / Ctrl+Shift+clique |
+| Próximo perfil / perfil anterior | Ctrl+Alt+→ / Ctrl+Alt+← |
+| Perfil 1 a 9 | Alt+1 a Alt+9 |
+| Navegação anônima | Ctrl+Shift+N |
+| Nova janela rápida | Ctrl+Alt+N |
+| Abrir link em janela rápida | Ctrl+Alt+clique |
+| Levar a página para o perfil | Ctrl+O |
+| Ir para endereço | Ctrl+L, Alt+D ou F6 |
+| Voltar / avançar | Alt+← ou Ctrl+[ / Alt+→ ou Ctrl+] |
+| Recarregar / sem cache | F5 ou Ctrl+R / Ctrl+F5 ou Ctrl+Shift+R |
+| Parar de carregar | Ctrl+. |
+| Histórico | Ctrl+H |
+| Pasta Downloads | Ctrl+J |
+| Buscar na página | Ctrl+F |
+| Buscar próximo / anterior | F3 ou Ctrl+G / Shift+F3 ou Ctrl+Shift+G |
+| Ir para a seleção | Ctrl+Alt+J |
+| Copiar endereço | Ctrl+Shift+C |
+| Copiar endereço como Markdown | Ctrl+Alt+Shift+C |
+| Copiar endereço como citação | Ctrl+Alt+Shift+Q |
+| Colar sem formatação | Ctrl+Shift+V |
+| Copiar imagem da página | Ctrl+Shift+2 |
+| Salvar página | Ctrl+Shift+S |
+| Imprimir | Ctrl+P |
+| Ampliar / reduzir / original | Ctrl+= / Ctrl+- / Ctrl+0 |
+| Modo foco (esconde as abas) | Ctrl+S |
+| Barra de navegação | Ctrl+Shift+D |
+| Tela cheia | F11 |
+| Fechar janela | Ctrl+Shift+W |
+| Menu do Brisa | Alt+F |
+| Ajustes | Ctrl+, |
+| Inspetor / console | F12 ou Ctrl+Shift+I / Ctrl+Shift+J |
+| Código-fonte | Ctrl+U |
 
-## Ainda falta, em relação ao Mac
+Nos atalhos com Ctrl+Alt, vale o Alt **da esquerda**: o da direita é o AltGr, que digita símbolos em
+teclados como o ABNT2.
 
-Bloqueador (EasyList), atualizações automáticas, ícone, ajustes (inclusive escolher o buscador),
-navegação anônima, abas fixadas, dividir tela, janela rápida, histórico e importar links.
+## Atualizações automáticas
+
+Uma vez por dia o Brisa procura versões novas no GitHub, mostra as novidades e, com um clique, baixa,
+troca o próprio `.exe` e abre de novo com as mesmas abas. Em **Ajustes > Geral** dá para desligar a
+procura ou procurar na hora.
+
+Publicar é só enviar para a `main`: o [README principal](../README.md#atualizações) explica o fluxo e
+como criar a chave, que é a mesma do Mac. Quem confere a assinatura aqui é o
+[NetSparkle](https://github.com/netsparkleupdater/netsparkle), com o endereço e a chave pública do `Brisa.csproj`.
+
+O `Brisa.exe` precisa estar em uma pasta sua, como Documentos: em `Arquivos de Programas` ele não
+consegue se trocar. Na versão de depuração, as atualizações ficam desligadas.
+
+## Diferenças em relação ao Mac
+
+- Falta o ícone do aplicativo.
+- Extensões que só reagem ao clique no ícone, sem abrir uma janelinha, não respondem: o WebView2 não oferece isso.
+- “Inspecionar elemento” fica no botão direito da página, sem atalho.
+- O destaque da aba escolhida não desliza de uma para a outra.
 
 ## Dados
 
-Ficam em `%LOCALAPPDATA%\Brisa`: as abas em `sessao.json` e os cookies e logins em `WebView2`.
-Feche o Brisa antes de abrir outro: os dois usariam os mesmos dados.
+Ficam em `%LOCALAPPDATA%\Brisa`:
+
+| Arquivo ou pasta | O que guarda |
+|---|---|
+| `sessao.json` | Perfis e abas |
+| `ajustes.json` | Ajustes |
+| `historico*.json` | Histórico, um arquivo por conjunto de logins |
+| `extensoes.json`, `Extensoes` | Extensões instaladas |
+| `Listas` | Listas do bloqueador |
+| `WebView2` | Cookies, logins e cache |
+
+Só um Brisa roda por vez: abrir outro, ou clicar em um link de outro app, usa o que já está aberto.

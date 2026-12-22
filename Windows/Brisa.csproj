@@ -7,12 +7,30 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Brisa</RootNamespace>
+    <!-- Ao publicar, o GitHub troca o último número pelo da publicação. Para uma mudança grande, suba o do meio. -->
     <Version>0.1.0</Version>
+    <!-- Sem isto, a versão levaria o código do commit junto, e o NetSparkle a compara com as publicadas. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Application.ThemeMode, que dá ao WPF a aparência do Windows 11, ainda é marcado como experimental. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
   </PropertyGroup>
+
+  <!-- Atualizações: desligadas enquanto um dos dois estiver vazio. O README explica como publicar.
+       A chave é a pública, a mesma do SUPublicEDKey no Info.plist do Mac. -->
+  <PropertyGroup>
+    <EnderecoAtualizacoes Condition="'$(EnderecoAtualizacoes)' == ''">https://github.com/JoaoPe22/Brisa/releases/download/atualizacoes/appcast-windows.xml</EnderecoAtualizacoes>
+    <ChaveAtualizacoes Condition="'$(ChaveAtualizacoes)' == ''">JdEWT8JhfeuwQ9zDDdvkPlevbt5Pugxy5qK7b1U++wE=</ChaveAtualizacoes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="EnderecoAtualizacoes" Value="$(EnderecoAtualizacoes)" />
+    <AssemblyMetadata Include="ChaveAtualizacoes" Value="$(ChaveAtualizacoes)" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- O motor (Edge/Chromium). O runtime já vem no Windows 10 e 11; aqui entra só a ponte para ele. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="NetSparkleUpdater.SparkleUpdater" Version="3.1.0" />
   </ItemGroup>
 
 </Project>
