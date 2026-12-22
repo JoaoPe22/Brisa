@@ -85,9 +85,21 @@ public partial class MainWindow : Window
     /// Chamado com a janela já na tela, para as páginas terem onde nascer.
     public void Start()
     {
+        WarnAboutDownloads();
         store.Start();
         updater.Start(prefs, Quit);
         if (store.SelectedTab is null) OpenCommand(CommandMode.NewTab);
+    }
+
+    /// Um programa carrega as DLLs que estiverem na pasta dele: em Downloads, um site poderia pôr uma lá.
+    void WarnAboutDownloads()
+    {
+        if (prefs.WarnedAboutDownloads || !Native.RunsFromDownloads) return;
+        prefs.WarnedAboutDownloads = true;
+        prefs.Save();
+        Dialogs.Show("Mova o Brisa para outra pasta",
+            "O Brisa.exe está em Downloads, onde os sites salvam arquivos, e um arquivo malicioso ao lado dele poderia ser aberto junto. "
+            + "Feche o Brisa e mova o Brisa.exe para uma pasta só dele, por exemplo dentro de Documentos. Suas abas e logins continuam os mesmos.");
     }
 
     protected override void OnSourceInitialized(EventArgs e)

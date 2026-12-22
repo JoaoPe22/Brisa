@@ -1,9 +1,13 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+
+// As DLLs abaixo são do Windows: sem isto, uma com o mesmo nome ao lado do Brisa.exe entraria no lugar.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace Brisa;
 
@@ -21,6 +25,8 @@ static class Native
     [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     static extern int AssocQueryStringW(int flags, int kind, string association, string? extra, StringBuilder? text, ref uint size);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHGetKnownFolderPath(in Guid folder, uint flags, IntPtr user, out string? path);
 
     [StructLayout(LayoutKind.Sequential)]
     struct Pixel
@@ -91,6 +97,18 @@ static class Native
         if (size == 0) return null;
         var name = new StringBuilder((int)size);
         return AssocQueryStringW(isProtocol, friendlyAppName, scheme, null, name, ref size) == 0 ? name.ToString() : null;
+    }
+
+    /// O Brisa.exe está na pasta em que os sites salvam arquivos?
+    public static bool RunsFromDownloads
+    {
+        get
+        {
+            var downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+            return SHGetKnownFolderPath(downloads, 0, IntPtr.Zero, out var path) == 0 && path != null
+                && Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)
+                    .Equals(Path.TrimEndingDirectorySeparator(path), StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     /// Onde o mouse está, mesmo sobre uma página, que o WPF não enxerga.

@@ -47,6 +47,8 @@ public class Preferences : INotifyPropertyChanged
     public HashSet<string> BlockerAllowedHosts { get; set; } = [];
     public bool ChecksUpdates { get; set; } = true;
     public DateTime LastUpdateCheck { get; set; }
+    /// A pessoa já foi avisada de que o Brisa.exe está na pasta Downloads.
+    public bool WarnedAboutDownloads { get; set; }
     /// Esquerda, topo, largura e altura.
     public double[]? WindowBounds { get; set; }
     public bool IsMaximized { get; set; }
