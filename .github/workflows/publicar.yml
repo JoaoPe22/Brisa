@@ -115,14 +115,21 @@ jobs:
       # RestoreLockedMode recusa um pacote diferente do que está no packages.lock.json.
       - name: Gerar o Brisa.exe
         run: |
-          dotnet publish Windows/Brisa.csproj -c Release -r win-x64 --self-contained -o saida \
-            -p:RestoreLockedMode=true -p:Version="$VERSAO" -p:PublishSingleFile=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          dotnet publish Windows/Brisa.csproj -c Release -r win-x64 --self-contained -o programa \
+            -p:RestoreLockedMode=true -p:Version="$VERSAO" -p:PublishSingleFile=true
+
+      # O Inno Setup já vem na máquina do GitHub.
+      - name: Gerar o instalador
+        env:
+          MSYS2_ARG_CONV_EXCL: "*" # Sem isto, o bash trocaria /D por um caminho.
+        run: |
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" /Qp "/DVersao=$VERSAO" "/DPasta=$(cygpath -w "$PWD/programa")" \
+            "/O$(cygpath -w "$PWD/saida")" "$(cygpath -w "$PWD/Windows/instalador.iss")"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: saida/Brisa.exe
+          path: saida/BrisaInstalador.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -195,7 +202,7 @@ jobs:
           export SPARKLE_PUBLIC_KEY
           mkdir notas lista
           printf '%s\n' "$NOTAS" > "notas/$VERSAO.md"
-          ferramenta/netsparkle-generate-appcast -n Brisa --single-file saida/Brisa.exe --file-version "$VERSAO" \
+          ferramenta/netsparkle-generate-appcast -n Brisa --single-file saida/BrisaInstalador.exe --file-version "$VERSAO" \
             -o windows-x64 -p notas -a lista --output-file-name appcast-windows \
             -u "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           test -s lista/appcast-windows.xml.signature
@@ -208,7 +215,7 @@ jobs:
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" \
             --title "Brisa $VERSAO para Windows" --notes-file "notas/$VERSAO.md"
-          gh release upload "$TAG" saida/Brisa.exe --clobber
+          gh release upload "$TAG" saida/BrisaInstalador.exe --clobber
           gh release upload "$LISTAS" lista/appcast-windows.xml lista/appcast-windows.xml.signature --clobber
 
   compilar-mac:

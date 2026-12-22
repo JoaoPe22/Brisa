@@ -13,6 +13,8 @@ public partial class App : Application
     static readonly string InstanceName =
         "Brisa-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Storage.Folder.ToLowerInvariant())))[..16];
     Mutex? mutex;
+    /// O instalador.iss procura por este nome para saber que o Brisa está aberto.
+    Mutex? openMark;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -26,6 +28,8 @@ public partial class App : Application
             return;
         }
 
+        openMark = new Mutex(false, "Brisa-Aberto");
+        DefaultBrowser.FollowInstall();
         AddressParser.Check();
         FilterList.Check();
         Crx.Check();

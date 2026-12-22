@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO;
+using System.Security;
 using Microsoft.Win32;
 
 namespace Brisa;
@@ -21,6 +23,22 @@ static class DefaultBrowser
             using var choice = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice");
             using var command = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{LinkClass}\shell\open\command");
             return choice?.GetValue("ProgId") as string == LinkClass && command?.GetValue(null) as string == OpenCommand;
+        }
+    }
+
+    /// Quem usava o Brisa.exe avulso e agora o instalou: os links passam a abrir no instalado.
+    public static void FollowInstall()
+    {
+        var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) + Path.DirectorySeparatorChar;
+        if (!Exe.StartsWith(programs, StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            using var command = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{LinkClass}\shell\open\command");
+            if (command?.GetValue(null) is string registered && registered != OpenCommand) Register();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            // Os Ajustes mostram que o Brisa não é o padrão e deixam registrar de novo.
         }
     }
 

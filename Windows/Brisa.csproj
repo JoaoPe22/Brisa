@@ -7,6 +7,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Brisa</RootNamespace>
+    <ApplicationIcon>brisa.ico</ApplicationIcon>
+    <Company>JoaoPe22</Company>
+    <Product>Brisa</Product>
+    <Copyright>Copyright 2026 JoaoPe22</Copyright>
     <!-- Ao publicar, o GitHub troca o último número pelo da publicação. Para uma mudança grande, suba o do meio. -->
     <Version>0.1.0</Version>
     <!-- Sem isto, a versão levaria o código do commit junto, e o NetSparkle a compara com as publicadas. -->

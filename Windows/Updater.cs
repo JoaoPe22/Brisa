@@ -1,6 +1,8 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -13,8 +15,9 @@ using NetSparkleUpdater.SignatureVerifiers;
 namespace Brisa;
 
 /// Atualizações pelo NetSparkle, o irmão do Sparkle do Mac: uma vez por dia, o Brisa procura versões
-/// novas no GitHub, mostra as novidades e instala ao reabrir. Cada versão só é aceita com a assinatura
-/// feita pela chave de quem publica. Fica desligado até o Brisa.csproj ter o endereço e a chave.
+/// novas no GitHub, mostra as novidades e abre o instalador, que troca o Brisa e o abre de novo. Cada
+/// versão só é aceita com a assinatura feita pela chave de quem publica. Fica desligado até o Brisa.csproj
+/// ter o endereço e a chave.
 class Updater
 {
     static readonly string Feed = Metadata("EnderecoAtualizacoes"), Key = Metadata("ChaveAtualizacoes");
@@ -47,15 +50,11 @@ class Updater
         if (Key.Length == 0 || !Uri.TryCreate(Feed, UriKind.Absolute, out var url)
             || (url.Scheme != "https" && !url.IsLoopback) || Environment.ProcessPath is not { } current) return;
 #if !DEBUG
-        sparkle = new PortableUpdater(Feed, new Ed25519Checker(SecurityMode.Strict, Key))
+        sparkle = new InstallerUpdater(Feed, new Ed25519Checker(SecurityMode.Strict, Key))
         {
             Configuration = new DefaultConfiguration(new AssemblyDiagnosticsAccessor(current)),
-            RelaunchAfterUpdate = true,
             // O GitHub entrega o arquivo em um endereço sem o nome dele: vale o nome do link, que termina em .exe.
             CheckServerFileName = false,
-            // Sem o "start", o cmd escondido que faz a troca ficaria aberto junto com o Brisa.
-            RelaunchAfterUpdateCommandPrefix = "start \"\" ",
-            RestartExecutableName = current.Replace("%", "%%"),
         };
         sparkle.CloseApplication += () => quit();
         timer.Tick += (_, _) => CheckIfDue();
@@ -107,28 +106,9 @@ class Updater
     {
         var name = $"Brisa {item.Version}";
         if (!Dialogs.Confirm($"{name} está disponível", item.Description?.Trim() ?? "", "Atualizar", "Depois")) return;
-        if (!CanReplaceItself())
-        {
-            Dialogs.Show("O Brisa não pode trocar o próprio arquivo",
-                "A pasta em que ele está não permite alterações. Mova o Brisa.exe para uma pasta sua, como Documentos, e tente de novo.");
-            return;
-        }
         if (await Download(sparkle, item, $"Baixando o {name}…") is not { } file) return;
-        if (Dialogs.Confirm($"{name} está pronto", "O Brisa fecha e abre de novo na versão nova, com as mesmas abas.", "Reiniciar agora", "Depois"))
+        if (Dialogs.Confirm($"{name} está pronto", "O Windows vai pedir permissão. Depois, o Brisa fecha e abre de novo na versão nova, com as mesmas abas.", "Reiniciar agora", "Depois"))
             await sparkle.InstallUpdate(item, file);
-    }
-
-    static bool CanReplaceItself()
-    {
-        try
-        {
-            var probe = Path.Combine(AppContext.BaseDirectory, Path.GetRandomFileName());
-            using (File.Create(probe, 1, FileOptions.DeleteOnClose)) return true;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 
     /// Arquivo baixado e com a assinatura conferida, ou null se a pessoa desistiu ou algo deu errado.
@@ -191,16 +171,31 @@ class Updater
     static string Metadata(string name) => Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
         .FirstOrDefault(a => a.Key == name)?.Value?.Trim() ?? "";
 
-    /// O Brisa é um .exe só, sem instalador: instalar é pôr o novo no lugar dele, com o Brisa já fechado.
-    class PortableUpdater(string feed, Ed25519Checker checker) : SparkleUpdater(feed, checker)
+    /// O NetSparkle confere a assinatura de novo e chama isto. O Brisa só fecha depois que a pessoa dá a
+    /// permissão de administrador, que o instalador.iss avisa com um mutex: sem ela, tudo continua como estava.
+    class InstallerUpdater(string feed, Ed25519Checker checker) : SparkleUpdater(feed, checker)
     {
-        protected override string GetWindowsInstallerCommand(string downloadFilePath)
+        protected override async Task RunDownloadedInstaller(string downloadFilePath)
         {
-            // Em um arquivo .cmd, "%" precisa ser dobrado para valer como letra.
-            static string Quote(string path) => $"\"{path.Replace("%", "%%")}\"";
-            if (!Path.GetExtension(downloadFilePath).Equals(".exe", StringComparison.OrdinalIgnoreCase) || Environment.ProcessPath is not { } current)
-                return base.GetWindowsInstallerCommand(downloadFilePath);
-            return $"move /Y {Quote(downloadFilePath)} {Quote(current)}";
+            using var setup = Process.Start(new ProcessStartInfo(downloadFilePath, "/SILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = true });
+            while (setup is { HasExited: false })
+            {
+                if (IsInstalling())
+                {
+                    await QuitApplication();
+                    return;
+                }
+                await Task.Delay(200);
+            }
+            Dialogs.Show("O Brisa não foi atualizado", "A instalação foi cancelada. Você pode tentar de novo quando quiser.");
+        }
+
+        static bool IsInstalling()
+        {
+            // Só para esperar: o instalador é de administrador, e pedir mais do que isso seria negado.
+            if (!MutexAcl.TryOpenExisting("Brisa-Instalando", MutexRights.Synchronize, out var mutex)) return false;
+            mutex.Dispose();
+            return true;
         }
     }
 }
