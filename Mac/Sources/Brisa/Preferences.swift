@@ -67,6 +67,12 @@ final class Preferences: ObservableObject {
 
     init() {
         let saved = UserDefaults.standard
+        // Só quem começa agora ganha o prazo de um ano: quem já usava o Brisa não perde páginas sem escolher.
+        // Fica gravado porque o History lê o prazo direto do UserDefaults.
+        if saved.object(forKey: "historyDays") == nil {
+            let session = Storage.folder.appendingPathComponent("session.json").path
+            saved.set(FileManager.default.fileExists(atPath: session) ? 0 : 365, forKey: "historyDays")
+        }
         tabLayout = TabLayout(rawValue: saved.string(forKey: "tabLayout") ?? "") ?? .sidebar
         theme = Theme(rawValue: saved.string(forKey: "theme") ?? "") ?? .system
         animations = saved.object(forKey: "animations") as? Bool ?? true

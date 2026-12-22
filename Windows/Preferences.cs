@@ -20,7 +20,7 @@ public class Preferences : INotifyPropertyChanged
     SearchEngine searchEngine;
     bool animations = true, floatingPage = true, showsToolbar = true, tintWindow = true, pinnedGrid = true;
     bool linksInLittleWindow = true, tabsVisible = true, blockerEnabled = true;
-    int suspendMinutes = 10, historyDays;
+    int suspendMinutes = 10, historyDays = 365;
 
     public TabLayout TabLayout { get => tabLayout; set => Set(ref tabLayout, value); }
     public Theme Theme { get => theme; set => Set(ref theme, value); }
