@@ -18,7 +18,10 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSCameraUsageDescription</key><string>Sites que você autorizar poderão usar a câmera.</string>
     <key>NSMicrophoneUsageDescription</key><string>Sites que você autorizar poderão usar o microfone.</string>
-    <!-- Atualizações (Sparkle). SUFeedURL e SUPublicEDKey vêm de configurar-atualizacoes.sh. -->
+    <!-- Atualizações (Sparkle). SUFeedURL é a lista que o GitHub publica (.github/workflows/publicar.yml);
+         SUPublicEDKey é a chave pública, a mesma do Brisa.csproj do Windows. Vazia, desliga as atualizações. -->
+    <key>SUFeedURL</key><string>https://github.com/JoaoPe22/Brisa/releases/download/atualizacoes/appcast-mac.xml</string>
+    <key>SUPublicEDKey</key><string>JdEWT8JhfeuwQ9zDDdvkPlevbt5Pugxy5qK7b1U++wE=</string>
     <key>SUEnableAutomaticChecks</key><true/>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>SURequireSignedFeed</key><true/>

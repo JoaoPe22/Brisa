@@ -30,39 +30,53 @@ bash build.sh --universal  # para Intel e Apple Silicon (precisa do Xcode comple
 
 ## Atualizações
 
-Quem tem o Brisa recebe as versões novas pelo [Sparkle](https://sparkle-project.org): uma vez por dia
-ele procura, mostra as novidades e instala com um clique. Cada versão é assinada com uma chave que só
-existe no seu Mac; sem essa assinatura, o Brisa recusa a atualização.
+Quem tem o Brisa recebe as versões novas sozinho, no Mac (pelo [Sparkle](https://sparkle-project.org)) e
+no Windows (pelo [NetSparkle](https://github.com/netsparkleupdater/netsparkle)): uma vez por dia ele
+procura, mostra as novidades e instala com um clique. Cada versão é assinada com uma chave que só você
+tem; sem essa assinatura, o Brisa recusa a atualização.
 
-Você precisa de um endereço **https** onde possa pôr arquivos (seu site, GitHub Pages, um bucket).
+**A cada versão**, envie as mudanças para a `main`. O GitHub (`.github/workflows/publicar.yml`):
 
-**Uma vez só:**
+1. vê se mudou algo no Mac (`Sources`, `Info.plist`, `Package.swift`, `AppIcon.icns`, `build.sh`) ou no Windows (`Windows`, menos os `.md`);
+2. compila e assina só o que mudou;
+3. publica em [Releases](https://github.com/JoaoPe22/Brisa/releases) e avisa quem já usa.
 
-```bash
-bash configurar-atualizacoes.sh https://seu-site.com.br/brisa/appcast.xml
-```
+- As **novidades** mostradas a quem atualiza são as mensagens dos commits.
+- O **último número da versão** sobe sozinho. Para uma mudança grande, suba o do meio no `Info.plist` (Mac) ou no `Brisa.csproj` (Windows).
+- **Não apague** a release `atualizacoes`: é nela que os aplicativos consultam a versão mais nova.
 
-Isso cria a chave nas Chaves do macOS e grava o endereço no `Info.plist`. Guarde uma cópia da chave
-fora deste Mac, como o script explica: **sem ela, ninguém recebe versões novas**, e uma chave nova não
-é aceita por quem já tem o Brisa.
+**Uma vez só**, para criar a chave, em um PC com Windows e o SDK do .NET 10:
 
-Se a chave se perder ou vazar, não há como trocá-la: o Sparkle só aceita uma chave nova em apps
-assinados com Developer ID. Quem tiver a chave e o controle do endereço pode mandar versões falsas a
-todos. Nesse caso, tire o `appcast.xml` do ar e avise quem usa o Brisa para baixar uma versão nova à mão.
+1. Crie a chave:
 
-**A cada versão:**
-
-1. Se quiser, escreva as novidades em `atualizacoes/Brisa-0.7.0.md`.
-2. Rode:
-
-   ```bash
-   bash publicar.sh 0.7.0
+   ```powershell
+   dotnet tool install --global NetSparkleUpdater.Tools.AppCastGenerator
    ```
 
-3. Envie o conteúdo de `atualizacoes/` para a pasta do endereço, com o `appcast.xml` por último.
+   ```powershell
+   netsparkle-generate-appcast --generate-keys
+   ```
 
-Quem tem uma versão anterior à primeira com atualizações precisa baixar esta uma vez, à mão. Em
-**Ajustes > Geral** a pessoa pode desligar a procura automática ou procurar na hora.
+2. Copie a chave **privada**, sem mostrá-la na tela:
+
+   ```powershell
+   Get-Content "$env:LOCALAPPDATA\netsparkle\NetSparkle_Ed25519.priv" | Set-Clipboard
+   ```
+
+3. No GitHub, abra **Settings > Secrets and variables > Actions > New repository secret**, dê o nome
+   `CHAVE_ATUALIZACOES` e cole.
+4. Guarde outra cópia em um gerenciador de senhas: **sem ela, ninguém recebe versões novas**, e uma chave
+   nova não é aceita por quem já tem o Brisa.
+5. Ponha a chave **pública** (`NetSparkle_Ed25519.pub`, na mesma pasta) no `SUPublicEDKey` do `Info.plist`
+   e em `ChaveAtualizacoes` do `Windows/Brisa.csproj`. Ela não é secreta.
+
+Se a chave vazar, não há como trocá-la nos aplicativos já instalados. Quem tiver a chave e o acesso ao
+repositório pode mandar versões falsas a todos: use a verificação em duas etapas no GitHub. Se acontecer,
+tire do ar a release `atualizacoes` e avise quem usa o Brisa para baixar uma versão nova à mão.
+
+Quem tem uma versão anterior à primeira com atualizações precisa baixar esta uma vez, à mão. Como o Brisa
+não tem certificado pago da Apple nem da Microsoft, o sistema pede uma confirmação ao abri-lo pela primeira
+vez. Em **Ajustes > Geral** a pessoa pode desligar a procura automática ou procurar na hora.
 
 ## Importar links
 
@@ -135,12 +149,9 @@ São os do Arc, para o que o Brisa também faz.
 O Brisa não tem conta nem telemetria: abas, histórico e logins ficam neste Mac. Por conta própria, ele
 só fala com três lugares, e cada um vê o endereço IP de quem usa:
 
-- **o endereço das atualizações**, uma vez por dia, com a versão do Brisa (dá para desligar em **Ajustes > Geral**);
+- **o GitHub**, uma vez por dia, para saber se há versão nova (dá para desligar em **Ajustes > Geral**);
 - **easylist.to**, uma vez por semana, para baixar as listas do bloqueador;
 - **o buscador escolhido** (Google, se ninguém mudar), quando a pessoa pesquisa pela barra.
-
-Quem publica o Brisa recebe esses IPs nos registros do próprio servidor: diga na página de download por
-quanto tempo eles ficam guardados e como falar com você.
 
 Para apagar tudo depois de remover o app, feche o Brisa e mova para o Lixo, pelo Finder (⇧⌘G):
 

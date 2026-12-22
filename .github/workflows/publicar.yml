@@ -1,0 +1,201 @@
+name: Publicar
+
+# A cada envio para a main, vê se mudou algo no Brisa para Windows ou no Brisa para Mac desde a última
+# versão de cada um. Só o que mudou é compilado, assinado e publicado em Releases, e quem já usa o
+# Brisa recebe o aviso. O README explica como criar a chave.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Uma publicação por vez. Se vários envios chegarem juntos, o último leva as mudanças de todos.
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+env:
+  # Release fixa com as listas de versões que os aplicativos consultam.
+  LISTAS: atualizacoes
+
+jobs:
+  mudancas:
+    name: Ver o que mudou
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      windows: ${{ steps.ver.outputs.windows }}
+      windows-versao: ${{ steps.ver.outputs.windows-versao }}
+      windows-notas: ${{ steps.ver.outputs.windows-notas }}
+      mac: ${{ steps.ver.outputs.mac }}
+      mac-versao: ${{ steps.ver.outputs.mac-versao }}
+      mac-notas: ${{ steps.ver.outputs.mac-notas }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # Com as versões anteriores, para comparar.
+
+      - name: Comparar com a última versão de cada um
+        id: ver
+        run: |
+          # ver <app> <versão do arquivo> <arquivos do app>...
+          ver() {
+            local app=$1 base=$2 anterior notas fim
+            shift 2
+            if [[ ! "$base" =~ ^[0-9]+\.[0-9]+ ]]; then
+              echo "::error::Não achei a versão do $app."
+              exit 1
+            fi
+            # O último número é o desta publicação: sempre sobe, sem ninguém precisar lembrar.
+            echo "$app-versao=${BASH_REMATCH[0]}.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            anterior=$(git describe --tags --match "$app-v*" --abbrev=0 2>/dev/null || true)
+            if [ -z "$anterior" ]; then
+              notas="Primeira versão com atualizações automáticas."
+            elif git diff --quiet "$anterior" HEAD -- "$@"; then
+              echo "$app: nada mudou desde $anterior."
+              echo "$app=nao" >> "$GITHUB_OUTPUT"
+              return
+            else
+              notas=$(git log --no-merges --format='- %s' "$anterior..HEAD" -- "$@")
+            fi
+            echo "$app: vai sair versão nova (anterior: ${anterior:-nenhuma})."
+            fim="FIM_$(openssl rand -hex 16)"
+            {
+              echo "$app=sim"
+              echo "$app-notas<<$fim"
+              echo "$notas"
+              echo "$fim"
+            } >> "$GITHUB_OUTPUT"
+          }
+          ver windows "$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Windows/Brisa.csproj)" Windows ':!*.md'
+          ver mac "$(sed -n 's:.*<key>CFBundleShortVersionString</key><string>\(.*\)</string>.*:\1:p' Info.plist)" \
+            Sources Info.plist Package.swift AppIcon.icns build.sh
+
+      # Uma versão assinada com a chave errada seria recusada por todo mundo: melhor parar antes.
+      - name: Conferir a chave
+        if: steps.ver.outputs.windows == 'sim' || steps.ver.outputs.mac == 'sim'
+        env:
+          CHAVE: ${{ secrets.CHAVE_ATUALIZACOES }}
+        run: |
+          if [ -z "$CHAVE" ]; then
+            echo "::error::Falta o segredo CHAVE_ATUALIZACOES. O README explica como criar."
+            exit 1
+          fi
+          # A pública sai da privada (Ed25519): o prefixo é o cabeçalho que o openssl espera.
+          publica=$({ printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; printf '%s' "$CHAVE" | base64 -d; } \
+            | openssl pkey -inform DER -pubout -outform DER | tail -c 32 | base64)
+          windows=$(sed -n 's:.*<ChaveAtualizacoes[^>]*>\(.*\)</ChaveAtualizacoes>.*:\1:p' Windows/Brisa.csproj)
+          mac=$(sed -n 's:.*<key>SUPublicEDKey</key><string>\(.*\)</string>.*:\1:p' Info.plist)
+          if [ -z "$publica" ] || [ "$publica" != "$windows" ] || [ "$publica" != "$mac" ]; then
+            echo "::error::A chave pública no Brisa.csproj ou no Info.plist não é o par do segredo CHAVE_ATUALIZACOES."
+            exit 1
+          fi
+
+      - name: Criar a release das listas, na primeira vez
+        if: steps.ver.outputs.windows == 'sim' || steps.ver.outputs.mac == 'sim'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$LISTAS" > /dev/null 2>&1 || gh release create "$LISTAS" --prerelease \
+            --title "Listas de atualização" \
+            --notes "Usadas pelo Brisa para saber se há versão nova. Não apague. Para baixar o Brisa, escolha uma versão nas outras releases."
+
+  windows:
+    name: Windows
+    needs: mudancas
+    if: needs.mudancas.outputs.windows == 'sim'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSAO: ${{ needs.mudancas.outputs.windows-versao }}
+      TAG: windows-v${{ needs.mudancas.outputs.windows-versao }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Gerar o Brisa.exe
+        run: |
+          dotnet publish Windows/Brisa.csproj -c Release -r win-x64 --self-contained -o saida \
+            -p:Version="$VERSAO" -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+
+      - name: Instalar a ferramenta do NetSparkle
+        run: dotnet tool install NetSparkleUpdater.Tools.AppCastGenerator --version 2.9.0 --tool-path ferramenta
+
+      - name: Assinar
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.CHAVE_ATUALIZACOES }}
+          NOTAS: ${{ needs.mudancas.outputs.windows-notas }}
+        run: |
+          SPARKLE_PUBLIC_KEY=$(sed -n 's:.*<ChaveAtualizacoes[^>]*>\(.*\)</ChaveAtualizacoes>.*:\1:p' Windows/Brisa.csproj)
+          export SPARKLE_PUBLIC_KEY
+          mkdir notas lista
+          printf '%s\n' "$NOTAS" > "notas/$VERSAO.md"
+          ferramenta/netsparkle-generate-appcast -n Brisa --single-file saida/Brisa.exe --file-version "$VERSAO" \
+            -o windows-x64 -p notas -a lista --output-file-name appcast-windows \
+            -u "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          test -s lista/appcast-windows.xml.signature
+          grep -q 'sparkle:signature="..*"' lista/appcast-windows.xml
+
+      # A lista vai por último: ela só pode apontar para um arquivo que já está no ar.
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" \
+            --title "Brisa $VERSAO para Windows" --notes-file "notas/$VERSAO.md"
+          gh release upload "$TAG" saida/Brisa.exe --clobber
+          gh release upload "$LISTAS" lista/appcast-windows.xml lista/appcast-windows.xml.signature --clobber
+
+  mac:
+    name: Mac
+    needs: mudancas
+    if: needs.mudancas.outputs.mac == 'sim'
+    runs-on: macos-26 # O Liquid Glass precisa do SDK do macOS 26.
+    permissions:
+      contents: write
+    env:
+      VERSAO: ${{ needs.mudancas.outputs.mac-versao }}
+      TAG: mac-v${{ needs.mudancas.outputs.mac-versao }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Gerar o Brisa.app
+        run: |
+          # O Sparkle compara o CFBundleVersion: ele precisa sempre subir.
+          BUILD=$(( $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Info.plist) + GITHUB_RUN_NUMBER ))
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSAO" -c "Set :CFBundleVersion $BUILD" Info.plist
+          bash build.sh --universal
+          mkdir saida
+          ditto -c -k --sequesterRsrc --keepParent build/Brisa.app saida/Brisa.zip
+
+      - name: Assinar
+        env:
+          CHAVE: ${{ secrets.CHAVE_ATUALIZACOES }}
+          NOTAS: ${{ needs.mudancas.outputs.mac-notas }}
+        run: |
+          # Com o mesmo nome do .zip, vira as novidades mostradas na atualização.
+          printf '%s\n' "$NOTAS" > saida/Brisa.md
+          FERRAMENTA=$(find .build/artifacts -name generate_appcast -type f | head -1)
+          printf '%s\n' "$CHAVE" | "$FERRAMENTA" --ed-key-file - --embed-release-notes \
+            --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
+            -o saida/appcast-mac.xml saida
+          grep -q 'sparkle:edSignature="..*"' saida/appcast-mac.xml
+
+      # A lista vai por último: ela só pode apontar para um arquivo que já está no ar.
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" \
+            --title "Brisa $VERSAO para Mac" --notes-file saida/Brisa.md
+          gh release upload "$TAG" saida/Brisa.zip --clobber
+          gh release upload "$LISTAS" saida/appcast-mac.xml --clobber

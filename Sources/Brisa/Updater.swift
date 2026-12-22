@@ -3,7 +3,7 @@ import Sparkle
 
 /// Atualizações pelo Sparkle: o Brisa procura versões novas uma vez por dia, mostra as novidades
 /// e instala ao reabrir. Cada versão só é aceita com a assinatura feita pela chave de quem publica.
-/// Fica desligado até `configurar-atualizacoes.sh` pôr no Info.plist o endereço e a chave.
+/// Fica desligado até o Info.plist ter o endereço e a chave.
 @MainActor
 final class Updater: ObservableObject {
     private let controller: SPUStandardUpdaterController?
