@@ -51,6 +51,8 @@ class Updater
         {
             Configuration = new DefaultConfiguration(new AssemblyDiagnosticsAccessor(current)),
             RelaunchAfterUpdate = true,
+            // O GitHub entrega o arquivo em um endereço sem o nome dele: vale o nome do link, que termina em .exe.
+            CheckServerFileName = false,
             // Sem o "start", o cmd escondido que faz a troca ficaria aberto junto com o Brisa.
             RelaunchAfterUpdateCommandPrefix = "start \"\" ",
             RestartExecutableName = current.Replace("%", "%%"),
