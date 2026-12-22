@@ -232,7 +232,15 @@ class SettingsWindow : Window
             Picker("Guardar histórico", prefs.HistoryDays, value => prefs.HistoryDays = value,
                 ("Sem prazo", 0), ("Por 1 ano", 365), ("Por 3 meses", 90), ("Por 1 mês", 30)));
         Section(panel, null, null,
-            Action($"Histórico, cookies e cache do perfil “{store.CurrentSpace.Name}”", "Limpar…", main.Commands.ClearData));
+            Action($"Histórico, cookies, cache e formulários do perfil “{store.CurrentSpace.Name}”", "Limpar…", main.Commands.ClearData));
+        Section(panel, "Dados enviados à Microsoft",
+            "As páginas são abertas pelo WebView2, da Microsoft, que inclui o Microsoft Defender SmartScreen. Para avisar de sites e downloads perigosos, ele coleta e envia à Microsoft informações suas, como endereços de sites e dados dos arquivos baixados. "
+            + "O WebView2 também envia dados de diagnóstico, conforme a escolha feita nas Configurações do Windows, em Privacidade e segurança > Diagnóstico e comentários. O Brisa não recebe nada disso.",
+            Action("Política de Privacidade da Microsoft", "Abrir", () =>
+            {
+                store.NewTab("https://aka.ms/privacy");
+                main.BringToFront();
+            }));
     }
 
     void Shortcuts(Panel panel)

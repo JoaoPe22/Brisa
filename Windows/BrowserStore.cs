@@ -263,7 +263,9 @@ class BrowserStore
         closedTabs.Clear();
         await WithProfile(space, profile => profile.ClearBrowsingDataAsync(
             CoreWebView2BrowsingDataKinds.AllSite | CoreWebView2BrowsingDataKinds.DiskCache
-            | CoreWebView2BrowsingDataKinds.BrowsingHistory | CoreWebView2BrowsingDataKinds.DownloadHistory));
+            | CoreWebView2BrowsingDataKinds.BrowsingHistory | CoreWebView2BrowsingDataKinds.DownloadHistory
+            // Nomes, endereços e o que mais o motor guarda dos formulários.
+            | CoreWebView2BrowsingDataKinds.GeneralAutofill | CoreWebView2BrowsingDataKinds.PasswordAutosave));
         Reload();
     }
 

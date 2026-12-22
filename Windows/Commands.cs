@@ -327,7 +327,7 @@ class Commands
 
     public async void ClearData()
     {
-        const string message = "Apaga o histórico, os cookies e o cache deste perfil e dos que usam os mesmos logins. "
+        const string message = "Apaga o histórico, os cookies, o cache e o preenchimento de formulários deste perfil e dos que usam os mesmos logins. "
                                + "Você sairá das contas conectadas. As abas continuam abertas.";
         if (Dialogs.Confirm($"Limpar dados do perfil “{store.CurrentSpace.Name}”?", message, "Limpar")) await store.ClearBrowsingData();
     }
