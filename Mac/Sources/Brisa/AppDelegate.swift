@@ -126,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 importLinks: { [weak self] in self?.importLinks() },
                 exportTabs: { [weak self] in self?.exportTabs() },
                 clearData: { [weak self] in
-                    if let self { clearData(in: mainStore) }
+                    if let self { eraseData(in: mainStore) }
                 }
             )
             let view = SettingsView(router: settingsRouter, actions: actions)
@@ -599,9 +599,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         operation.runModal(for: owner, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
-    @objc private func clearData() { clearData(in: store) }
+    @objc private func clearData() { eraseData(in: store) }
 
-    private func clearData(in store: BrowserStore) {
+    private func eraseData(in store: BrowserStore) {
         let name = store.currentSpace?.name ?? ""
         let message = "Apaga o histórico, os cookies e o cache deste perfil e dos que usam os mesmos logins. "
             + "Você sairá das contas conectadas. As abas continuam abertas."
