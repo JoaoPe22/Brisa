@@ -78,6 +78,8 @@ public class Tab : INotifyPropertyChanged
     /// Imagem da página no Ctrl+Tab. A última fica, mesmo com a aba suspensa.
     [JsonIgnore] public BitmapSource? Preview { get => preview; set => Set(ref preview, value); }
 
+    /// A janela em que a aba está. Depois de fechada, a última em que esteve.
+    internal BrowserStore? Owner { get; set; }
     /// Aba que abriu esta: ao fechar um pop-up de login, a seleção volta para ela.
     [JsonIgnore] public Tab? Opener { get; init; }
     /// Quando foi usada pela última vez; nunca, se ainda não carregou.

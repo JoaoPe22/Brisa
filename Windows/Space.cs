@@ -39,6 +39,7 @@ public class Space
 
     /// Navegação anônima: some, com cookies e tudo, quando a última aba fecha.
     [JsonIgnore] public bool IsPrivate { get; init; }
+    /// A escolhida na janela principal, só para a sessão salva: cada janela tem a sua.
     [JsonIgnore] public Tab? SelectedTab { get; set; }
     /// Abas mostradas lado a lado. Uma aba está em no máximo um par.
     [JsonIgnore] public List<TabPair> Pairs { get; } = [];
@@ -69,8 +70,12 @@ public class Space
     [JsonIgnore] public Color Tint => (Color)ColorConverter.ConvertFromString(Color);
     [JsonIgnore] public SolidColorBrush Brush => new(Tint);
 
-    /// Abas na ordem em que aparecem: fixadas primeiro.
-    [JsonIgnore] public List<Tab> OrderedTabs => [.. Tabs.Where(t => t.IsPinned), .. Tabs.Where(t => !t.IsPinned)];
+    /// Abas de uma janela, na ordem em que aparecem: fixadas primeiro.
+    internal List<Tab> OrderedTabs(BrowserStore window)
+    {
+        var own = Tabs.Where(t => t.Owner == window).ToList();
+        return [.. own.Where(t => t.IsPinned), .. own.Where(t => !t.IsPinned)];
+    }
 
     public TabPair? PairOf(Tab tab) => Pairs.Find(p => p.Contains(tab));
 

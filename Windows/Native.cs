@@ -20,6 +20,11 @@ static class Native
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr window, IntPtr region, bool redraw);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Pixel point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pixel point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint kind);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Pixel point, uint fallback);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
     [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
@@ -32,6 +37,12 @@ static class Native
     struct Pixel
     {
         public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo
+    {
+        public int Size, Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom, Flags;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -116,6 +127,33 @@ static class Native
         GetCursorPos(out var pixel) && PresentationSource.FromVisual(element) != null
             ? element.PointFromScreen(new(pixel.X, pixel.Y))
             : new(-100, -100);
+
+    /// Janela do Brisa embaixo do mouse, ou zero se ali há outro programa ou a área de trabalho.
+    public static IntPtr OwnWindowUnderCursor
+    {
+        get
+        {
+            const uint root = 2;
+            if (!GetCursorPos(out var pixel)) return IntPtr.Zero;
+            var window = GetAncestor(WindowFromPoint(pixel), root);
+            GetWindowThreadProcessId(window, out var process);
+            return process == Environment.ProcessId ? window : IntPtr.Zero;
+        }
+    }
+
+    /// Lugar para uma janela deste tamanho, com a barra de título embaixo do mouse e inteira no monitor dele.
+    public static Rect PlaceAtCursor(Visual element, Size size)
+    {
+        const uint nearest = 2;
+        GetCursorPos(out var pixel);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        GetMonitorInfoW(MonitorFromPoint(pixel, nearest), ref info);
+        var scale = PresentationSource.FromVisual(element)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+        var mouse = scale.Transform(new Point(pixel.X, pixel.Y));
+        var area = new Rect(scale.Transform(new Point(info.WorkLeft, info.WorkTop)), scale.Transform(new Point(info.WorkRight, info.WorkBottom)));
+        var (width, height) = (Math.Min(size.Width, area.Width), Math.Min(size.Height, area.Height));
+        return new(Math.Clamp(mouse.X - 120, area.Left, area.Right - width), Math.Clamp(mouse.Y - 16, area.Top, area.Bottom - height), width, height);
+    }
 
     /// Barra de título na cor da janela. O Windows 10 ignora o pedido.
     public static void SetTitleBarColor(Window window, Color color)

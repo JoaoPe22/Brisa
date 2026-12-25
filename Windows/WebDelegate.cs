@@ -9,7 +9,7 @@ using Microsoft.Web.WebView2.Wpf;
 namespace Brisa;
 
 /// Responde aos eventos do motor em todas as abas.
-class WebDelegate(BrowserStore store)
+class WebDelegate
 {
     const string ClickMessage = "brisa:clique:";
 
@@ -22,7 +22,7 @@ class WebDelegate(BrowserStore store)
     {
         var core = view.CoreWebView2;
         core.Settings.AreDefaultScriptDialogsEnabled = false;
-        store.Blocker.Apply(core);
+        tab.Owner!.Blocker.Apply(core);
 
         core.DocumentTitleChanged += (_, _) =>
             tab.Title = core.DocumentTitle is { Length: > 0 } title ? title : core.Source;
@@ -33,7 +33,7 @@ class WebDelegate(BrowserStore store)
             // Mantém o ícone salvo enquanto a pessoa continua no mesmo site.
             if (tab.Host != oldHost) tab.Icon = null;
             if (!e.IsNewDocument) RecordInPageNavigation(tab, core.Source);
-            store.ScheduleSave();
+            tab.Owner!.ScheduleSave();
         };
         core.HistoryChanged += (_, _) =>
         {
@@ -53,40 +53,40 @@ class WebDelegate(BrowserStore store)
             tab.IsSecure = true;
             tab.FoundText = null;
         };
-        core.DOMContentLoaded += (_, _) => store.Blocker.HideAds(core, tab, space.IsPrivate);
+        core.DOMContentLoaded += (_, _) => tab.Owner!.Blocker.HideAds(core, tab, space.IsPrivate);
         core.NavigationCompleted += (_, e) =>
         {
             tab.IsLoading = false;
-            if (e.IsSuccess && tab.Url is { } url) store.Record(url, tab);
-            store.ScheduleSave();
-            store.RefreshPreview(tab);
+            if (e.IsSuccess && tab.Url is { } url) tab.Owner!.Record(url, tab);
+            tab.Owner!.ScheduleSave();
+            tab.Owner!.RefreshPreview(tab);
         };
         core.FaviconChanged += (_, _) => _ = ReadIcon(tab, core);
-        core.NewWindowRequested += (_, e) => OpenWindow(tab, space, core, e);
+        core.NewWindowRequested += (_, e) => OpenWindow(tab, tab.Owner!.SpaceOf(tab) ?? space, core, e);
         core.WebMessageReceived += (_, e) =>
         {
             if (!e.WebMessageAsJson.StartsWith('"' + ClickMessage, StringComparison.Ordinal)) return;
             tab.LastClick = (DateTime.UtcNow, e.WebMessageAsJson[(ClickMessage.Length + 1)..].TrimEnd('"'));
         };
-        core.WebResourceRequested += (_, e) => store.Blocker.Filter(core, e, tab, space.IsPrivate);
-        core.DownloadStarting += (_, e) => store.Downloads.Track(e, tab.Host ?? "", space.IsPrivate);
+        core.WebResourceRequested += (_, e) => tab.Owner!.Blocker.Filter(core, e, tab, space.IsPrivate);
+        core.DownloadStarting += (_, e) => tab.Owner!.Downloads.Track(e, tab.Host ?? "", space.IsPrivate);
         core.PermissionRequested += (_, e) =>
             tab.UsesCapture |= e.PermissionKind is CoreWebView2PermissionKind.Camera or CoreWebView2PermissionKind.Microphone;
         core.ScriptDialogOpening += (_, e) => ShowScriptDialog(tab, view, e);
         core.LaunchingExternalUriScheme += (_, e) => OpenExternally(tab, view, e);
-        core.ContainsFullScreenElementChanged += (_, _) => store.SetFullScreen(tab, core.ContainsFullScreenElement);
-        core.Find.MatchCountChanged += (_, _) => store.UpdateFindStatus(tab);
-        core.Find.ActiveMatchIndexChanged += (_, _) => store.UpdateFindStatus(tab);
-        view.GotFocus += (_, _) => store.FocusPane(tab);
+        core.ContainsFullScreenElementChanged += (_, _) => tab.Owner!.SetFullScreen(tab, core.ContainsFullScreenElement);
+        core.Find.MatchCountChanged += (_, _) => tab.Owner!.UpdateFindStatus(tab);
+        core.Find.ActiveMatchIndexChanged += (_, _) => tab.Owner!.UpdateFindStatus(tab);
+        view.GotFocus += (_, _) => tab.Owner!.FocusPane(tab);
 
         // Fechar ou recriar a WebView2 dentro de um evento dela não é seguro: fica para logo depois.
         core.WindowCloseRequested += (_, _) =>
         {
-            store.IsPageClosing = true;
+            tab.Owner!.IsPageClosing = true;
             view.Dispatcher.BeginInvoke(() =>
             {
-                store.IsPageClosing = false;
-                store.Close(tab, remember: false);
+                tab.Owner!.IsPageClosing = false;
+                tab.Owner!.Close(tab, remember: false);
             });
         };
         core.ProcessFailed += (_, e) =>
@@ -94,7 +94,7 @@ class WebDelegate(BrowserStore store)
             switch (e.ProcessFailedKind)
             {
                 case CoreWebView2ProcessFailedKind.BrowserProcessExited:
-                    view.Dispatcher.BeginInvoke(() => store.EngineExited(tab, view));
+                    view.Dispatcher.BeginInvoke(() => tab.Owner!.EngineExited(tab, view));
                     break;
                 case CoreWebView2ProcessFailedKind.RenderProcessExited:
                     tab.Problem = TabProblem.Crashed;
@@ -125,7 +125,7 @@ class WebDelegate(BrowserStore store)
     async void RecordInPageNavigation(Tab tab, string url)
     {
         await Task.Delay(1000);
-        if (tab.Url == url && !tab.IsLoading) store.Record(url, tab);
+        if (tab.Url == url && !tab.IsLoading) tab.Owner!.Record(url, tab);
     }
 
     static async Task ReadIcon(Tab tab, CoreWebView2 core)
@@ -161,12 +161,12 @@ class WebDelegate(BrowserStore store)
         {
             e.Handled = true;
             if (!CanOpenApart(e.Uri, core.Source)) return;
-            if (!isMiddle && (keys.Contains('a') || Native.IsAltDown)) store.OpenLittle(e.Uri, from: tab);
-            else store.NewTab(e.Uri, select: keys.Contains('s') || Native.IsShiftDown, after: tab);
+            if (!isMiddle && (keys.Contains('a') || Native.IsAltDown)) tab.Owner!.OpenLittle(e.Uri, from: tab);
+            else tab.Owner!.NewTab(e.Uri, select: keys.Contains('s') || Native.IsShiftDown, after: tab);
             return;
         }
-        if (store.Blocker.BlocksPopup(e.Uri, tab, space.IsPrivate)) e.Handled = true;
-        else store.OpenPopup(tab, space, e);
+        if (tab.Owner!.Blocker.BlocksPopup(e.Uri, tab, space.IsPrivate)) e.Handled = true;
+        else tab.Owner!.OpenPopup(tab, space, e);
     }
 
     /// Abrir em outra aba ou janela é um carregamento feito pelo app, sem as travas do motor:
@@ -183,7 +183,7 @@ class WebDelegate(BrowserStore store)
         e.Cancel = true; // Quem pergunta e abre é o Brisa.
         var url = e.Uri;
         var page = tab.Host ?? "";
-        if (tab.IsAskingForApp || tab.HostsWithoutApps.Contains(page) || !store.IsShowing(tab)) return;
+        if (tab.IsAskingForApp || tab.HostsWithoutApps.Contains(page) || !tab.Owner!.IsShowing(tab)) return;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || Native.AppFor(uri.Scheme) is not { } app) return;
 
         var source = Tab.HostOf(e.InitiatingOrigin) ?? (page.Length == 0 ? "Esta página" : page);
@@ -212,12 +212,12 @@ class WebDelegate(BrowserStore store)
     void ShowScriptDialog(Tab tab, WebView2 view, CoreWebView2ScriptDialogOpeningEventArgs e)
     {
         var host = Tab.HostOf(e.Uri) ?? "";
-        if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload && !store.IsShowing(tab))
+        if (e.Kind == CoreWebView2ScriptDialogKind.Beforeunload && !tab.Owner!.IsShowing(tab))
         {
             e.Accept();
             return;
         }
-        if (!store.IsShowing(tab) || tab.HostsWithoutDialogs.Contains(host)) return;
+        if (!tab.Owner!.IsShowing(tab) || tab.HostsWithoutDialogs.Contains(host)) return;
 
         var deferral = e.GetDeferral();
         view.Dispatcher.BeginInvoke(DispatcherPriority.Normal, () =>

@@ -22,52 +22,108 @@ record Switcher(List<Tab> Tabs, int Index);
 /// O que a barra de endereço sugere: uma aba aberta ou uma página do histórico.
 record Suggestion(Tab? Tab, HistoryEntry? Entry);
 
-/// Estado do navegador: perfis, abas, seleção e sessão salva. Não conhece a janela: avisa pelos eventos.
-class BrowserStore
+/// Onde a aba arrastada cai em relação à outra.
+enum DropPlace { Before, After, Split }
+
+/// O que todas as janelas dividem: a sessão salva, o histórico e o motor.
+class SharedState
 {
-    readonly Session session = Session.Load();
-    readonly WebDelegate webDelegate;
+    public Session Session { get; } = Session.Load();
+    /// Uma por janela. A primeira é a principal: a escolha dela é a que fica salva.
+    public List<BrowserStore> Windows { get; } = [];
     /// Um ambiente só: todas as abas dividem o mesmo processo principal do motor.
     /// Volta a ser null se o motor cair ou faltar, para a próxima aba criar outro.
-    Task<CoreWebView2Environment>? environment;
-    readonly List<(string Url, string Title, Space Space)> closedTabs = [];
-    readonly Dictionary<string, History> histories = [];
-    readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    public Task<CoreWebView2Environment>? Environment { get; set; }
+    public List<(string Url, string Title, Space Space)> ClosedTabs { get; } = [];
+    public Dictionary<string, History> Histories { get; } = [];
+    public List<Little> Littles { get; } = [];
+    public DispatcherTimer SaveTimer { get; } = new() { Interval = TimeSpan.FromSeconds(1) };
+    /// Uma página chamou window.close(): só a aba dela fecha, não o Brisa.
+    public bool IsPageClosing { get; set; }
+    public Preferences Prefs { get; }
+    public DownloadManager Downloads { get; } = new();
+    public ContentBlocker Blocker { get; }
+    public ExtensionManager Extensions { get; }
+
+    public SharedState(Preferences prefs, BrowserStore first)
+    {
+        Prefs = prefs;
+        Blocker = new(prefs);
+        Extensions = new(first);
+        if (Session.Spaces.Count == 0) Session.Spaces.Add(new Space());
+        SaveTimer.Tick += (_, _) => Save();
+    }
+
+    public void Save()
+    {
+        SaveTimer.Stop();
+        if (Windows.FirstOrDefault() is { } main)
+        {
+            Session.Current = Session.Spaces.IndexOf(main.CurrentSpace);
+            foreach (var space in Session.Spaces) space.SelectedTab = main.SelectedIn(space);
+        }
+        Session.Save();
+    }
+}
+
+/// Estado de uma janela: o perfil, as abas e a seleção dela. Os perfis e a sessão salva são os mesmos
+/// em todas. Não conhece a janela: avisa pelos eventos.
+class BrowserStore
+{
+    readonly SharedState shared;
+    readonly WebDelegate webDelegate = new();
     readonly DispatcherTimer idleTimer = new() { Interval = TimeSpan.FromMinutes(1) };
-    readonly List<Little> littles = [];
+    /// Aba escolhida em cada perfil, nesta janela.
+    readonly Dictionary<Space, Tab> selected = [];
+    Space current;
+
+    Session session => shared.Session;
+    List<(string Url, string Title, Space Space)> closedTabs => shared.ClosedTabs;
+    Dictionary<string, History> histories => shared.Histories;
+    List<Little> littles => shared.Littles;
 
     /// Mudou algo que a janela mostra: perfil, lista de abas, seleção, busca…
     public event Action? Changed;
-    /// A janela precisa pôr a página na tela para o motor terminar de abri-la.
+    /// A página precisa de um lugar para o motor terminar de abri-la.
     public event Action<Tab, WebView2>? ViewCreated;
-    /// O motor da página já existe: agora ela pode mudar de janela.
+    /// O motor da página já existe, ou ela veio de outra janela: agora pode ir para a tela desta.
     public event Action<Tab, WebView2>? ViewReady;
     public event Action<Tab, WebView2>? ViewReleased;
     public event Action<Little>? LittleOpened;
     public event Action<Little>? LittleClosed;
     /// Um vídeo ou jogo da página pediu (ou deixou) a tela inteira.
     public event Action<Tab, bool>? FullScreenChanged;
-    /// Uma aba aberta pela janela rápida precisa ser vista.
+    /// Uma aba aberta pela janela rápida, ou vinda de outra janela, precisa ser vista.
     public event Action? MainWindowNeeded;
+    /// A aba foi solta fora do Brisa: ela quer uma janela só para ela.
+    public event Action<Tab>? ApartRequested;
+    /// A última aba desta janela saiu, e há outra janela aberta.
+    public event Action? Emptied;
     /// Mostra um aviso; definido pela janela.
     public Action<string> ShowMessage { get; set; } = _ => { };
+    /// Soltar a aba arrastada onde o mouse está agora abre outra janela? Definido pela janela.
+    public Func<bool> IsDragAway { get; set; } = () => false;
     /// Uma página chamou window.close(): só a aba dela fecha, não o Brisa.
-    public bool IsPageClosing { get; set; }
+    public bool IsPageClosing { get => shared.IsPageClosing; set => shared.IsPageClosing = value; }
 
-    public Preferences Prefs { get; }
-    public DownloadManager Downloads { get; } = new();
-    public ContentBlocker Blocker { get; }
-    public ExtensionManager Extensions { get; }
+    public Preferences Prefs => shared.Prefs;
+    public DownloadManager Downloads => shared.Downloads;
+    public ContentBlocker Blocker => shared.Blocker;
+    public ExtensionManager Extensions => shared.Extensions;
 
     public IReadOnlyList<Space> Spaces => session.Spaces;
     public IReadOnlyList<Little> Littles => littles;
-    public Space CurrentSpace => session.Spaces[session.Current];
-    public Tab? SelectedTab => CurrentSpace.SelectedTab;
+    public Space CurrentSpace => current;
+    public Tab? SelectedTab => SelectedIn(current);
+    /// A primeira janela, que guarda o tamanho e a escolha para a próxima vez.
+    public bool IsMain => shared.Windows.FirstOrDefault() == this;
     /// Abas na ordem em que aparecem na barra lateral.
-    public List<Tab> VisibleTabs => CurrentSpace.OrderedTabs;
+    public List<Tab> VisibleTabs => current.OrderedTabs(this);
     /// A aba ao lado da selecionada, quando a tela está dividida.
     public Tab? SplitPartner => SelectedTab is { } tab ? PartnerOf(tab) : null;
+    /// As de todas as janelas, contando as rápidas.
     IEnumerable<Tab> AllTabs => session.Spaces.SelectMany(s => s.Tabs).Concat(littles.Select(l => l.Tab));
+    IEnumerable<Tab> OwnTabs => AllTabs.Where(t => t.Owner == this);
 
     /// Aba com a barra de busca aberta.
     public Tab? FindingTab { get; private set; }
@@ -76,15 +132,30 @@ class BrowserStore
     public string FindStatus { get; private set; } = "";
     public Switcher? Switcher { get; private set; }
 
+    /// A primeira janela: fica com todas as abas da sessão salva.
     public BrowserStore(Preferences prefs)
     {
-        Prefs = prefs;
-        Blocker = new(prefs);
-        Extensions = new(this);
-        webDelegate = new(this);
-        if (session.Spaces.Count == 0) session.Spaces.Add(new Space());
-        session.Current = Math.Clamp(session.Current, 0, session.Spaces.Count - 1);
-        saveTimer.Tick += (_, _) => Save();
+        shared = new(prefs, this);
+        current = session.Spaces[Math.Clamp(session.Current, 0, session.Spaces.Count - 1)];
+        foreach (var space in session.Spaces)
+        {
+            foreach (var tab in space.Tabs) tab.Owner = this;
+            SelectIn(space, space.SelectedTab);
+        }
+        Join();
+    }
+
+    /// Mais uma janela, ainda sem abas.
+    public BrowserStore(BrowserStore other)
+    {
+        shared = other.shared;
+        current = other.current;
+        Join();
+    }
+
+    void Join()
+    {
+        shared.Windows.Add(this);
         idleTimer.Tick += (_, _) =>
         {
             if (Native.IsMemoryLow) SuspendAllBackgroundTabs();
@@ -104,16 +175,12 @@ class BrowserStore
         await Blocker.UpdateIfNeeded();
     }
 
-    public void Save()
-    {
-        saveTimer.Stop();
-        session.Save();
-    }
+    public void Save() => shared.Save();
 
     public void ScheduleSave()
     {
-        saveTimer.Stop();
-        saveTimer.Start();
+        shared.SaveTimer.Stop();
+        shared.SaveTimer.Start();
     }
 
     /// Fecha tudo o que ainda não foi para o disco.
@@ -123,18 +190,28 @@ class BrowserStore
         foreach (var history in histories.Values) history.SaveNow();
     }
 
+    /// Os perfis são os mesmos em todas as janelas: o que muda em uma pode aparecer nas outras.
     void Notify()
     {
         foreach (var space in session.Spaces)
             foreach (var tab in space.Tabs)
             {
-                tab.IsSelected = tab == space.SelectedTab;
+                tab.IsSelected = tab == tab.Owner?.SelectedIn(space);
                 tab.IsSplit = space.PairOf(tab) != null;
             }
-        Changed?.Invoke();
+        foreach (var window in shared.Windows.ToList()) window.Changed?.Invoke();
     }
 
     // MARK: Consultas
+
+    /// Aba escolhida no perfil, nesta janela.
+    public Tab? SelectedIn(Space space) => selected.GetValueOrDefault(space);
+
+    void SelectIn(Space space, Tab? tab)
+    {
+        if (tab is null) selected.Remove(space);
+        else selected[space] = tab;
+    }
 
     /// Perfil da aba, esteja ela em uma lista ou na janela rápida.
     public Space? SpaceOf(Tab tab) => session.Spaces.Find(s => s.Tabs.Contains(tab)) ?? LittleOf(tab)?.Space;
@@ -154,7 +231,7 @@ class BrowserStore
     {
         if (SelectedTab is { } old) old.LastActive = DateTime.UtcNow;
         StopFinding();
-        session.Current = session.Spaces.IndexOf(space);
+        current = space;
         ShowSelected();
         ScheduleSave();
     }
@@ -167,7 +244,7 @@ class BrowserStore
     public void CycleSpace(int step)
     {
         var count = session.Spaces.Count;
-        if (count > 1) SelectSpace(session.Spaces[(session.Current + step + count) % count]);
+        if (count > 1) SelectSpace(session.Spaces[(session.Spaces.IndexOf(current) + step + count) % count]);
     }
 
     public void AddSpace(string name) => AddSpace(new Space
@@ -212,8 +289,8 @@ class BrowserStore
         var little = littles.Where(l => l.Space == space).Select(l => l.Tab).ToList();
         foreach (var tab in space.Tabs.Concat(little)) Release(tab);
         space.HasOwnLogins = isOn;
-        foreach (var tab in little) _ = Wake(tab, space);
-        ShowSelected();
+        foreach (var tab in little) _ = (tab.Owner ?? this).Wake(tab, space);
+        foreach (var window in shared.Windows.ToList()) window.ShowSelected();
         ScheduleSave();
     }
 
@@ -222,12 +299,16 @@ class BrowserStore
         if (session.Spaces.Count < 2) return;
         foreach (var little in littles.Where(l => l.Space == space).ToList()) Close(little.Tab, remember: false);
 
-        var current = CurrentSpace;
         var index = session.Spaces.IndexOf(space);
         var tabs = space.Tabs.ToList();
+        var windows = shared.Windows.ToList();
         session.Spaces.Remove(space);
-        // Apagando o perfil da tela, mostra o anterior.
-        session.Current = current == space ? Math.Max(0, index - 1) : session.Spaces.IndexOf(current);
+        foreach (var window in windows)
+        {
+            window.selected.Remove(space);
+            // Apagando o perfil da tela, mostra o anterior.
+            if (window.current == space) window.current = session.Spaces[Math.Max(0, index - 1)];
+        }
         closedTabs.RemoveAll(c => c.Space == space);
         foreach (var tab in tabs) Release(tab);
         if (space.IsPrivate)
@@ -237,8 +318,9 @@ class BrowserStore
             Blocker.ForgetPrivate();
         }
         else _ = EraseOwnData(space);
-        ShowSelected();
+        foreach (var window in windows) window.ShowSelected();
         Save();
+        foreach (var window in windows.Where(w => tabs.Any(t => t.Owner == w))) window.CloseIfEmpty();
     }
 
     /// Apaga histórico, cookies e cache próprios do perfil. Mesmo com os logins próprios
@@ -349,7 +431,7 @@ class BrowserStore
 
     public Tab NewTab(string url, bool select = true, Tab? after = null, string? title = null)
     {
-        var tab = new Tab { Url = url, Title = title ?? Tab.HostOf(url) ?? url };
+        var tab = new Tab { Url = url, Title = title ?? Tab.HostOf(url) ?? url, Owner = this };
         var space = (after is null ? null : SpaceOf(after)) ?? CurrentSpace;
         // Uma aba vinda da janela rápida não tem vizinha na lista: vai para o fim.
         space.Tabs.Insert(after != null && space.Tabs.Contains(after) ? space.Tabs.IndexOf(after) + 1 : space.Tabs.Count, tab);
@@ -370,8 +452,14 @@ class BrowserStore
     public void Select(Tab tab)
     {
         if (session.Spaces.Find(s => s.Tabs.Contains(tab)) is not { } space) return;
+        if (tab.Owner is { } owner && owner != this)
+        {
+            owner.Select(tab);
+            owner.MainWindowNeeded?.Invoke();
+            return;
+        }
         if (SelectedTab is { } old) old.LastActive = DateTime.UtcNow;
-        space.SelectedTab = tab;
+        SelectIn(space, tab);
         SelectSpace(space);
     }
 
@@ -399,18 +487,15 @@ class BrowserStore
             LittleClosed?.Invoke(little);
             return;
         }
+        if (tab.Owner is { } owner && owner != this)
+        {
+            owner.Close(tab, remember);
+            return;
+        }
         if (SpaceOf(tab) is not { } space) return;
-        var wasSelected = space.SelectedTab == tab;
-        var partner = PartnerOf(tab);
+        var wasSelected = SelectedIn(space) == tab;
+        var next = NextAfter(tab, space);
         space.Pairs.RemoveAll(p => p.Contains(tab));
-
-        // Vizinha na ordem visual, para a seleção não pular para longe.
-        var ordered = space.OrderedTabs;
-        var following = ordered.Skip(ordered.IndexOf(tab) + 1).FirstOrDefault(t => !t.IsPinned);
-        var next = partner
-                   ?? (tab.Opener is { } opener && space.Tabs.Contains(opener) ? opener : null)
-                   ?? following
-                   ?? ordered.LastOrDefault(t => t != tab && !t.IsPinned);
 
         // Como no Arc: fechar uma aba fixada só a descarrega.
         if (tab.IsPinned) Unload(tab);
@@ -421,7 +506,7 @@ class BrowserStore
             Release(tab);
         }
 
-        if (wasSelected) space.SelectedTab = next;
+        if (wasSelected) SelectIn(space, next);
         // Fechar a última aba anônima encerra a sessão e apaga os cookies dela.
         if (space.IsPrivate && space.Tabs.Count == 0 && session.Spaces.Count > 1)
         {
@@ -431,6 +516,19 @@ class BrowserStore
         if (wasSelected && space == CurrentSpace) ShowSelected();
         else Notify();
         Save();
+        CloseIfEmpty();
+    }
+
+    /// Quem assume a tela quando a aba escolhida sai dela.
+    Tab? NextAfter(Tab tab, Space space)
+    {
+        // Vizinha na ordem visual, para a seleção não pular para longe.
+        var ordered = space.OrderedTabs(this);
+        var following = ordered.Skip(ordered.IndexOf(tab) + 1).FirstOrDefault(t => !t.IsPinned);
+        return PartnerOf(tab)
+               ?? (tab.Opener is { } opener && ordered.Contains(opener) ? opener : null)
+               ?? following
+               ?? ordered.LastOrDefault(t => t != tab && !t.IsPinned);
     }
 
     void RememberClosed(Tab tab, Space space)
@@ -452,7 +550,7 @@ class BrowserStore
         if (closedTabs.Count == 0) return;
         var last = closedTabs[^1];
         closedTabs.RemoveAt(closedTabs.Count - 1);
-        if (session.Spaces.IndexOf(last.Space) is >= 0 and var index) session.Current = index;
+        if (session.Spaces.Contains(last.Space)) current = last.Space;
         NewTab(last.Url, title: last.Title);
     }
 
@@ -493,15 +591,101 @@ class BrowserStore
     public void Move(Tab tab, Space target)
     {
         if (SpaceOf(tab) is not { } origin || origin == target || origin.IsPrivate != target.IsPrivate) return;
-        var wasSelected = origin.SelectedTab == tab;
+        var wasSelected = SelectedIn(origin) == tab;
         // Com logins diferentes, a página precisa renascer com os cookies do destino.
         if (ProfileName(origin) != ProfileName(target)) Release(tab);
         origin.Pairs.RemoveAll(p => p.Contains(tab));
         origin.Tabs.Remove(tab);
         target.Tabs.Add(tab);
-        if (wasSelected) origin.SelectedTab = origin.Tabs.LastOrDefault();
+        if (wasSelected) SelectIn(origin, origin.Tabs.LastOrDefault(t => t.Owner == this));
         ShowSelected();
         ScheduleSave();
+    }
+
+    // MARK: Várias janelas
+
+    /// É a única aba da janela, contando todos os perfis.
+    public bool IsAlone(Tab tab) => OwnTabs.All(t => t == tab);
+
+    /// Perfis e abas saíram todos daqui, e há outra janela aberta.
+    public bool IsEmpty => shared.Windows.Count > 1 && !OwnTabs.Any();
+
+    public void OpenApart(Tab tab) => ApartRequested?.Invoke(tab);
+
+    /// A janela acabou de abrir para esta aba, que vem de outra.
+    public void StartWith(Tab tab)
+    {
+        idleTimer.Start();
+        if (SpaceOf(tab) is { } space) current = space;
+        Take(tab);
+        Select(tab);
+    }
+
+    /// A aba arrastada pode cair no perfil da tela? Anônimas e comuns não se misturam.
+    public bool CanTake(Tab tab) => tab.Owner == this || IsPrivate(tab) == current.IsPrivate;
+
+    /// Traz a aba de outra janela, com a página como está.
+    void Take(Tab tab)
+    {
+        if (tab.Owner is not { } origin || origin == this || LittleOf(tab) != null || SpaceOf(tab) is not { } space) return;
+        var wasSelected = origin.SelectedIn(space) == tab;
+        var next = origin.NextAfter(tab, space);
+        space.Pairs.RemoveAll(p => p.Contains(tab));
+        if (origin.FindingTab == tab) origin.StopFinding();
+        origin.Switcher = null;
+
+        // Com o motor ainda abrindo, a página não pode mudar de lugar: Wake a entrega a esta janela depois.
+        var view = tab.View?.CoreWebView2 is null ? null : tab.View;
+        if (view != null) origin.ViewReleased?.Invoke(tab, view);
+        tab.Owner = this;
+        if (wasSelected) origin.SelectIn(space, next);
+        if (view != null) ViewReady?.Invoke(tab, view);
+
+        if (origin.current == space) origin.ShowSelected();
+        else Notify();
+        ScheduleSave();
+        origin.CloseIfEmpty();
+    }
+
+    /// Como em outros navegadores, uma janela sem abas só fica aberta se for a única.
+    void CloseIfEmpty()
+    {
+        if (IsEmpty) Emptied?.Invoke();
+    }
+
+    /// A pessoa fechou esta janela, e há outra aberta. As abas fecham com ela e voltam com Ctrl+Shift+T.
+    /// Vão para a outra as fixadas e, se esta for a principal, todas: nada da sessão salva se perde.
+    public void Leave()
+    {
+        if (shared.Windows.Count < 2) return;
+        var wasMain = IsMain;
+        StopFinding();
+        foreach (var little in littles.Where(l => l.Tab.Owner == this).ToList()) Close(little.Tab);
+        idleTimer.Stop();
+        shared.Windows.Remove(this);
+        var heir = shared.Windows[0];
+        foreach (var space in session.Spaces.ToList())
+        {
+            foreach (var tab in space.Tabs.Where(t => t.Owner == this).ToList())
+            {
+                if (wasMain || tab.IsPinned)
+                {
+                    if (wasMain) Release(tab);
+                    else Unload(tab);
+                    tab.Owner = heir;
+                    continue;
+                }
+                space.Pairs.RemoveAll(p => p.Contains(tab));
+                RememberClosed(tab, space);
+                space.Tabs.Remove(tab);
+                Release(tab);
+            }
+            if (wasMain && SelectedIn(space) is { } last) heir.selected.TryAdd(space, last);
+            // Eram as últimas abas anônimas: a sessão termina.
+            if (space.IsPrivate && space.Tabs.Count == 0) heir.DeleteSpace(space);
+        }
+        heir.ShowSelected();
+        Save();
     }
 
     // MARK: Dividir tela
@@ -509,7 +693,7 @@ class BrowserStore
     /// Põe `other` à direita de `tab`, desfazendo pares anteriores das duas.
     public void Split(Tab tab, Tab other)
     {
-        if (tab == other || SpaceOf(tab) is not { } space || !space.Tabs.Contains(other)) return;
+        if (tab == other || tab.Owner != other.Owner || SpaceOf(tab) is not { } space || !space.Tabs.Contains(other)) return;
         space.Pairs.RemoveAll(p => p.Contains(tab) || p.Contains(other));
         space.Pairs.Add(new(tab, other));
         Select(other);
@@ -532,27 +716,55 @@ class BrowserStore
 
     /// Aba arrastada sobre outra: no meio, divide a tela com ela; na borda, muda de lugar
     /// e, se sair de perto do seu par, desfaz a divisão.
-    public void DropTab(Tab dragged, Tab target, bool splits)
+    public void DropTab(Tab dragged, Tab target, DropPlace place)
     {
-        if (dragged == target) return;
-        if (splits)
+        if (dragged == target || !CanTake(dragged)) return;
+        var isNew = TakeHere(dragged);
+        if (place == DropPlace.Split)
         {
             if (PartnerOf(target) != dragged) Split(target, dragged);
             return;
         }
         if (PartnerOf(dragged) != target) Unsplit(dragged);
-        // Coloca a aba antes da outra, adotando a seção dela.
+        // Coloca a aba antes (ou depois) da outra, adotando a seção dela.
         if (SpaceOf(target) is not { } space || !space.Tabs.Remove(dragged)) return;
         dragged.IsPinned = target.IsPinned;
-        space.Tabs.Insert(space.Tabs.IndexOf(target), dragged);
-        Notify();
-        ScheduleSave();
+        space.Tabs.Insert(space.Tabs.IndexOf(target) + (place == DropPlace.After ? 1 : 0), dragged);
+        FinishDrop(dragged, isNew);
     }
 
-    /// Aba arrastada para um espaço vazio da lista: sai do par.
-    public void DropOutside(Tab tab)
+    /// Aba arrastada para um espaço vazio da lista: sai do par. Se veio da outra seção, é fixada
+    /// ou desafixada e vai para o fim desta.
+    public void DropInSection(Tab tab, bool isPinned)
     {
+        if (!CanTake(tab)) return;
+        var isNew = TakeHere(tab);
         if (PartnerOf(tab) != null) Unsplit(tab);
+        if (!isNew && tab.IsPinned == isPinned) return;
+        if (SpaceOf(tab) is not { } space || !space.Tabs.Remove(tab)) return;
+        tab.IsPinned = isPinned;
+        space.Tabs.Add(tab);
+        FinishDrop(tab, isNew);
+    }
+
+    /// Traz para o perfil da tela uma aba de outra janela. Falso se ela já era desta.
+    bool TakeHere(Tab tab)
+    {
+        if (tab.Owner == this) return false;
+        Take(tab);
+        Move(tab, current);
+        return true;
+    }
+
+    void FinishDrop(Tab tab, bool isNew)
+    {
+        if (isNew)
+        {
+            Select(tab);
+            MainWindowNeeded?.Invoke();
+        }
+        else Notify();
+        ScheduleSave();
     }
 
     /// A seleção está só acompanhando o foco. A página já o tem: pedi-lo de novo
@@ -669,7 +881,7 @@ class BrowserStore
         if (!IsFinding) return;
         FindingTab = null;
         FindStatus = "";
-        foreach (var tab in AllTabs.Where(t => t.FoundText != null))
+        foreach (var tab in OwnTabs.Where(t => t.FoundText != null))
         {
             tab.FoundText = null;
             tab.View?.CoreWebView2?.Find.Stop();
@@ -730,7 +942,7 @@ class BrowserStore
 
     /// Usa os logins do perfil da aba de origem ou, sem ela, do perfil atual. Sem endereço, abre pedindo um.
     public void OpenLittle(string? url = null, Tab? from = null) =>
-        PresentLittle(new Tab { Url = url, Title = Tab.HostOf(url) ?? "Nova aba" }, (from is null ? null : SpaceOf(from)) ?? CurrentSpace);
+        PresentLittle(new Tab { Url = url, Title = Tab.HostOf(url) ?? "Nova aba", Owner = this }, (from is null ? null : SpaceOf(from)) ?? CurrentSpace);
 
     Task<CoreWebView2?> PresentLittle(Tab tab, Space space, bool wakes = false)
     {
@@ -747,10 +959,12 @@ class BrowserStore
         var tab = little.Tab;
         if (ProfileName(little.Space) != ProfileName(target)) Release(tab);
         // A página muda de janela antes de a rápida fechar: senão iria embora com ela.
-        if (tab.View is { } view) ViewReleased?.Invoke(tab, view);
+        // Com o motor ainda abrindo, ela não está em nenhuma das duas: Wake a entrega depois.
+        var view = tab.View?.CoreWebView2 is null ? null : tab.View;
+        if (view != null) ViewReleased?.Invoke(tab, view);
         littles.Remove(little);
         target.Tabs.Add(tab);
-        if (tab.View is { } moved) ViewCreated?.Invoke(tab, moved);
+        if (view != null) ViewReady?.Invoke(tab, view);
         LittleClosed?.Invoke(little);
         Select(tab);
         MainWindowNeeded?.Invoke();
@@ -778,7 +992,7 @@ class BrowserStore
             if (tab.View is null) _ = Wake(tab, CurrentSpace);
         }
         Notify();
-        foreach (var other in AllTabs) SetMemoryTarget(other);
+        foreach (var other in OwnTabs) SetMemoryTarget(other);
         if (SelectedTab is { IsLoading: false } shown) RefreshPreviewSoon(shown);
     }
 
@@ -797,7 +1011,7 @@ class BrowserStore
                 : CoreWebView2MemoryUsageTargetLevel.Low;
     }
 
-    public Task<CoreWebView2Environment> Engine => environment ??= CoreWebView2Environment.CreateAsync(
+    public Task<CoreWebView2Environment> Engine => shared.Environment ??=CoreWebView2Environment.CreateAsync(
         null, Storage.EngineFolder, new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true });
 
     /// Liga uma WebView2 ao motor, com os cookies e o tema do perfil.
@@ -829,7 +1043,7 @@ class BrowserStore
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            environment = null;
+            shared.Environment = null;
             if (tab.View == view) Release(tab);
             ShowMessage("Falta o WebView2 Runtime, da Microsoft. Baixe em https://go.microsoft.com/fwlink/p/?LinkId=2124703");
             return null;
@@ -847,8 +1061,10 @@ class BrowserStore
         }
         if (tab.View != view) return null;
 
-        ViewReady?.Invoke(tab, view);
-        SetMemoryTarget(tab);
+        // A aba pode ter mudado de janela enquanto o motor abria.
+        var owner = tab.Owner ?? this;
+        owner.ViewReady?.Invoke(tab, view);
+        owner.SetMemoryTarget(tab);
         var core = view.CoreWebView2;
         if (tab.Url is { } url)
         {
@@ -871,7 +1087,7 @@ class BrowserStore
         tab.FoundText = null;
         if (tab.View is not { } view) return;
         tab.View = null;
-        ViewReleased?.Invoke(tab, view);
+        (tab.Owner ?? this).ViewReleased?.Invoke(tab, view);
         view.Dispose();
     }
 
@@ -882,7 +1098,7 @@ class BrowserStore
     public async void OpenPopup(Tab opener, Space space, CoreWebView2NewWindowRequestedEventArgs e)
     {
         var deferral = e.GetDeferral();
-        var tab = new Tab { Title = Tab.HostOf(e.Uri) ?? e.Uri, Opener = opener };
+        var tab = new Tab { Title = Tab.HostOf(e.Uri) ?? e.Uri, Opener = opener, Owner = this };
         Task<CoreWebView2?> loading;
         if (LittleOf(opener) != null) loading = PresentLittle(tab, space, wakes: true);
         else
@@ -901,7 +1117,7 @@ class BrowserStore
     public void EngineExited(Tab tab, WebView2 view)
     {
         if (tab.View != view) return;
-        environment = null;
+        shared.Environment = null;
         Extensions.Forget();
         Release(tab);
         tab.Problem = TabProblem.Crashed;
@@ -913,12 +1129,12 @@ class BrowserStore
     {
         if (Prefs.SuspendMinutes == 0) return;
         var deadline = DateTime.UtcNow.AddMinutes(-Prefs.SuspendMinutes);
-        foreach (var tab in AllTabs.Where(t => t.LastActive < deadline).ToList()) SuspendIfSafe(tab);
+        foreach (var tab in OwnTabs.Where(t => t.LastActive < deadline).ToList()) SuspendIfSafe(tab);
     }
 
     public void SuspendAllBackgroundTabs()
     {
-        foreach (var tab in AllTabs.ToList()) SuspendIfSafe(tab);
+        foreach (var tab in OwnTabs.ToList()) SuspendIfSafe(tab);
     }
 
     /// Não suspende a aba visível, nem as que tocam mídia, usam câmera/microfone ou aguardam um pop-up
@@ -952,10 +1168,11 @@ class BrowserStore
         }
         var known = space.Tabs.SelectMany(t => new[] { t.Url, t.HomeUrl }).ToHashSet();
         foreach (var link in links.Where(l => !known.Contains(l)))
-            space.Tabs.Add(new Tab { Url = link, Title = Tab.HostOf(link) ?? link });
+            space.Tabs.Add(new Tab { Url = link, Title = Tab.HostOf(link) ?? link, Owner = this });
         // Remove o perfil inicial se ele ainda estiver vazio.
-        session.Current = 0;
         session.Spaces.RemoveAll(s => s.Tabs.Count == 0 && !s.IsPrivate && s.Name == "Pessoal" && s != space);
+        foreach (var window in shared.Windows)
+            if (!session.Spaces.Contains(window.current)) window.current = space;
         SelectSpace(space);
     }
 

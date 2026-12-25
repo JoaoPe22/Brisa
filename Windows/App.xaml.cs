@@ -42,7 +42,7 @@ public partial class App : Application
         window.Show();
         window.Start();
         if (links.Count > 0) window.OpenFromOutside(links);
-        _ = Listen(window);
+        _ = Listen();
     }
 
     public static void ApplyTheme(Preferences prefs) => Current.ThemeMode = prefs.Theme switch
@@ -77,7 +77,8 @@ public partial class App : Application
         }
     }
 
-    static async Task Listen(MainWindow window)
+    /// Os links vão para a janela usada por último.
+    static async Task Listen()
     {
         while (true)
         {
@@ -88,7 +89,7 @@ public partial class App : Application
                 await pipe.WaitForConnectionAsync();
                 using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var links = await JsonSerializer.DeserializeAsync<List<string>>(pipe, cancellationToken: limit.Token) ?? [];
-                window.OpenFromOutside([.. links.Select(LinkFrom).OfType<string>()]);
+                (Current.MainWindow as MainWindow)?.OpenFromOutside([.. links.Select(LinkFrom).OfType<string>()]);
             }
             catch (Exception e) when (e is IOException or JsonException or OperationCanceledException)
             {

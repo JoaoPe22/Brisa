@@ -415,7 +415,7 @@ class SettingsWindow : Window
         if (item.Info?.OptionsPage != null && item.Problem is null)
         {
             var options = new Button { Content = "Opções", Margin = new(0, 0, 6, 0) };
-            options.Click += (_, _) => manager.OpenOptions(item);
+            options.Click += (_, _) => ExtensionManager.OpenOptions(item, store);
             buttons.Children.Add(options);
         }
         var remove = new Button { Content = "Remover", Margin = new(0, 0, 10, 0) };

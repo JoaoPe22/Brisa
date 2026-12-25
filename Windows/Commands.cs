@@ -84,7 +84,7 @@ class Commands
 
         All =
         [
-            // Ctrl+N: o Brisa tem uma janela só, que volta pronta para digitar.
+            // Ctrl+N: não abre outra janela; a de agora volta pronta para digitar.
             new("Abas", "Nova aba", "Ctrl+T | Ctrl+N", () => window.OpenCommand(CommandMode.NewTab)),
             new("Abas", "Fechar aba", "Ctrl+W | Ctrl+F4", () => { if (Tab is { } tab) store.Close(tab); }) { CanRun = HasTab },
             new("Abas", "Reabrir aba fechada", "Ctrl+Shift+T", () => { window.BringToFront(); store.ReopenClosed(); }),
@@ -216,7 +216,7 @@ class Commands
         if (updater.IsAvailable) menu.Items.Add(Ui.Item("Procurar atualizações…", updater.Check));
         menu.Items.Add(Ui.Item("Ajustes…", () => window.OpenSettings(), "Ctrl+,"));
         menu.Items.Add(Ui.Item("Sobre o Brisa", () => Dialogs.Show("Brisa", $"Versão {Updater.Version}")));
-        menu.Items.Add(Ui.Item("Sair do Brisa", window.Close));
+        menu.Items.Add(Ui.Item("Sair do Brisa", window.QuitIfSure));
         return menu;
     }
 

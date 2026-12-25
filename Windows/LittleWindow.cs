@@ -148,8 +148,9 @@ class LittleWindow : Window
             Submit(entry.Url);
             return;
         }
-        store.Select(suggestion.Tab!);
+        // A aba pode estar em outra janela, que então vem para a frente desta.
         main.BringToFront();
+        store.Select(suggestion.Tab!);
         Close();
     }
 

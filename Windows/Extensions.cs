@@ -384,17 +384,18 @@ class ExtensionManager
 
     // MARK: Botões
 
-    public void OpenOptions(InstalledExtension item)
+    /// `window` é a janela em que a pessoa clicou.
+    public static void OpenOptions(InstalledExtension item, BrowserStore window)
     {
         if (item.Info?.OptionsPage is not { } page) return;
         // No anônimo as extensões não existem: abre no primeiro perfil comum.
-        if (store.CurrentSpace.IsPrivate) store.SelectSpace(store.Spaces.First(s => !s.IsPrivate));
-        store.NewTab(item.AddressOf(page));
+        if (window.CurrentSpace.IsPrivate) window.SelectSpace(window.Spaces.First(s => !s.IsPrivate));
+        window.NewTab(item.AddressOf(page));
     }
 
-    public void OpenPopup(InstalledExtension item, Space space, FrameworkElement anchor)
+    public static void OpenPopup(InstalledExtension item, BrowserStore window, Space space, FrameworkElement anchor)
     {
-        if (item.Info?.PopupPage is { } page) new ExtensionPopup(store, item.AddressOf(page), space, anchor).Show();
+        if (item.Info?.PopupPage is { } page) new ExtensionPopup(window, item.AddressOf(page), space, anchor).Show();
     }
 }
 

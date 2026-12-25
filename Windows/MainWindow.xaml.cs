@@ -16,7 +16,7 @@ public partial class MainWindow : Window
 
     readonly Preferences prefs;
     readonly BrowserStore store;
-    readonly Updater updater = new();
+    readonly Updater updater;
     readonly SidebarView sidebar;
     readonly TopTabBar topTabs;
     readonly FullScreen fullScreen;
@@ -38,11 +38,13 @@ public partial class MainWindow : Window
 
     internal Commands Commands { get; }
 
-    public MainWindow(Preferences prefs)
+    /// `origin` é a janela de onde saiu a aba que abre esta; sem ela, é a primeira do Brisa.
+    public MainWindow(Preferences prefs, MainWindow? origin = null)
     {
         InitializeComponent();
         this.prefs = prefs;
-        store = new BrowserStore(prefs);
+        store = origin is null ? new BrowserStore(prefs) : new BrowserStore(origin.store);
+        updater = origin?.updater ?? new();
         Commands = new(store, this);
         fullScreen = new(this);
         sidebar = new(store, this);
@@ -59,27 +61,46 @@ public partial class MainWindow : Window
         store.LittleClosed += little => LittleOf(little.Tab)?.Close();
         store.FullScreenChanged += OnPageFullScreen;
         store.MainWindowNeeded += BringToFront;
+        store.ApartRequested += OpenApart;
+        // Fora do evento: a aba que saiu ainda está sendo entregue à outra janela.
+        store.Emptied += () => Dispatcher.BeginInvoke(() => { if (store.IsEmpty) CloseNow(); });
         store.ShowMessage = message => Dialogs.Show("Brisa", message);
+        store.IsDragAway = IsDragAway;
         store.Extensions.Changed += ShowSelection;
         prefs.PropertyChanged += OnPreferenceChanged;
 
         PreviewKeyDown += Commands.OnKey;
         Deactivated += (_, _) => peekTimer.Stop();
-        Activated += (_, _) => peekTimer.IsEnabled = !prefs.TabsVisible;
+        Activated += (_, _) =>
+        {
+            peekTimer.IsEnabled = !prefs.TabsVisible;
+            // Links de outros programas e avisos vão para a janela usada por último.
+            Application.Current.MainWindow = this;
+        };
         peekTimer.Tick += (_, _) => UpdatePeek();
         controlTimer.Tick += (_, _) => { if (!Native.IsControlDown) store.CommitSwitcher(); };
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnWindowsPreferenceChanged;
-        Application.Current.Deactivated += (_, _) => store.CommitSwitcher();
-        Application.Current.SessionEnding += (_, _) =>
-        {
-            // O Windows está desligando: não há tempo para perguntas.
-            canClose = true;
-            store.SaveAll();
-        };
+        Application.Current.Deactivated += OnAppDeactivated;
+        Application.Current.SessionEnding += OnSessionEnding;
 
+        // O lugar das outras janelas é escolhido por quem as abre.
+        if (origin is null) RestorePlace();
+        PlaceTabs();
+    }
+
+    void OnAppDeactivated(object? sender, EventArgs e) => store.CommitSwitcher();
+
+    void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        // O Windows está desligando: não há tempo para perguntas.
+        canClose = true;
+        store.SaveAll();
+    }
+
+    void RestorePlace()
+    {
         if (!Native.Restore(this, prefs.WindowBounds)) WindowStartupLocation = WindowStartupLocation.CenterScreen;
         if (prefs.IsMaximized) WindowState = WindowState.Maximized;
-        PlaceTabs();
     }
 
     /// Chamado com a janela já na tela, para as páginas terem onde nascer.
@@ -117,24 +138,31 @@ public partial class MainWindow : Window
     {
         // Menus do WPF não sabem de cliques na página.
         view.GotFocus += (_, _) => Ui.CloseMenu();
-        // Toda página nasce nesta janela, mesmo a da janela rápida: o motor a prende à janela em que
+        // Toda página nasce no berçário, mesmo a da janela rápida: o motor a prende à janela em que
         // nasceu, e ela morreria com a rápida ao ser levada para um perfil.
-        view.Visibility = Visibility.Hidden;
-        view.SizeChanged += OnPageResized;
-        Grid.SetRow(view, 1);
-        Pages.Children.Add(view);
+        Nursery.Add(view);
     }
 
     void OnViewReady(Tab tab, WebView2 view)
     {
-        if (store.LittleOf(tab) is null || LittleOf(tab) is not { } little) return;
         OnViewReleased(tab, view);
-        little.Host(view);
+        if (store.LittleOf(tab) != null && LittleOf(tab) is { } little)
+        {
+            little.Host(view);
+            return;
+        }
+        view.Visibility = Visibility.Hidden;
+        view.SizeChanged += OnPageResized;
+        Grid.SetRow(view, 1);
+        Pages.Children.Add(view);
+        ShowSelection();
+        if (tab == shownTab && IsActive && !store.IsFollowingFocus) FocusPage();
     }
 
     void OnViewReleased(Tab tab, WebView2 view)
     {
         view.SizeChanged -= OnPageResized;
+        Nursery.Remove(view);
         Pages.Children.Remove(view);
         LittleOf(tab)?.Unhost(view);
     }
@@ -242,7 +270,8 @@ public partial class MainWindow : Window
     void FocusPage()
     {
         if (commandBar != null || store.IsFinding) return;
-        if (shownTab?.View is { } view) view.Focus();
+        // Uma página ainda no berçário levaria o teclado para lá.
+        if (shownTab?.View is { } view && Pages.Children.Contains(view)) view.Focus();
         else Root.Focus();
     }
 
@@ -393,7 +422,12 @@ public partial class MainWindow : Window
         bar.Chosen += suggestion =>
         {
             commandBar = null;
-            if (suggestion.Tab is { } tab) store.Select(tab);
+            if (suggestion.Tab is { } tab)
+            {
+                store.Select(tab);
+                // Em outra janela, é ela que fica com o teclado.
+                if (tab.Owner != store) return;
+            }
             else Open(suggestion.Entry!.Url, mode);
             FocusPage();
         };
@@ -474,6 +508,50 @@ public partial class MainWindow : Window
         BringToFront();
     }
 
+    // MARK: Várias janelas
+
+    IEnumerable<MainWindow> Others => Application.Current.Windows.OfType<MainWindow>().Where(w => w != this && !w.canClose);
+
+    /// Soltar a aba arrastada onde o mouse está abre outra janela? Sim, fora do Brisa. Maximizado, ele
+    /// não deixa nada de fora ao alcance: vale também sobre a página.
+    bool IsDragAway()
+    {
+        var under = Native.OwnWindowUnderCursor;
+        if (under == IntPtr.Zero) return true;
+        return WindowState == WindowState.Maximized && under == new WindowInteropHelper(this).Handle
+            && new Rect(Pages.RenderSize).Contains(Native.CursorIn(Pages));
+    }
+
+    /// Leva a aba, com a página como está, para uma janela nova embaixo do mouse.
+    void OpenApart(Tab tab)
+    {
+        if (store.SpaceOf(tab) is null) return; // Fechou durante o arrasto.
+        var place = Native.PlaceAtCursor(this, RestoreBounds.Size);
+        // Sozinha, a aba já tem uma janela só dela: é a janela que vai para lá.
+        var isAlone = store.IsAlone(tab);
+        if (isAlone && WindowState != WindowState.Normal) return;
+        var window = isAlone ? this : new MainWindow(prefs, this) { WindowStartupLocation = WindowStartupLocation.Manual };
+        (window.Left, window.Top) = (place.Left, place.Top);
+        if (isAlone) return;
+        (window.Width, window.Height) = (place.Width, place.Height);
+        window.Show();
+        window.store.StartWith(tab);
+        window.Activate();
+    }
+
+    /// Fecha esta janela sem perguntas. As outras continuam abertas; sem outra, o Brisa fecha.
+    void CloseNow()
+    {
+        canClose = true;
+        if (Others.FirstOrDefault() is { } other)
+        {
+            // O Brisa acaba quando a janela marcada como principal fecha.
+            if (Application.Current.MainWindow == this) Application.Current.MainWindow = other;
+            store.Leave();
+        }
+        Close();
+    }
+
     // MARK: Eventos da janela
 
     void OnNewTab(object sender, RoutedEventArgs e) => OpenCommand(CommandMode.NewTab);
@@ -507,24 +585,35 @@ public partial class MainWindow : Window
         if (store.IsPageClosing) return;
         Dispatcher.BeginInvoke(() =>
         {
-            if (store.IsPageClosing) return;
-            if (store.Downloads.HasRunning
-                && !Dialogs.Confirm("Há downloads em andamento", "Se você sair agora, eles serão cancelados.", "Sair")) return;
-            canClose = true;
-            Close();
+            if (store.IsPageClosing || canClose) return;
+            if (Others.Any() || CanQuit()) CloseNow();
         });
     }
 
-    /// Fecha sem perguntas: a pessoa já aceitou instalar a versão nova.
-    void Quit()
+    bool CanQuit() => !store.Downloads.HasRunning
+        || Dialogs.Confirm("Há downloads em andamento", "Se você sair agora, eles serão cancelados.", "Sair");
+
+    /// "Sair do Brisa": fecha todas as janelas, e as abas de todas ficam para a próxima vez.
+    internal void QuitIfSure()
     {
-        canClose = true;
-        Close();
+        if (CanQuit()) Quit();
     }
 
+    /// Fecha sem perguntas: a pessoa já aceitou instalar a versão nova.
+    static void Quit()
+    {
+        foreach (var window in Application.Current.Windows.OfType<MainWindow>())
+        {
+            window.canClose = true;
+            window.SaveBounds();
+        }
+        Application.Current.Shutdown();
+    }
+
+    /// Só a principal guarda o lugar dela.
     void SaveBounds()
     {
-        if (fullScreen.IsOn || RestoreBounds is not { IsEmpty: false } bounds) return;
+        if (!store.IsMain || fullScreen.IsOn || RestoreBounds is not { IsEmpty: false } bounds) return;
         prefs.IsMaximized = WindowState == WindowState.Maximized;
         prefs.WindowBounds = [bounds.Left, bounds.Top, bounds.Width, bounds.Height];
         prefs.Save();
@@ -532,8 +621,45 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        // O Brisa pode continuar aberto em outra janela: nada do que é de todas deve segurar esta.
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnWindowsPreferenceChanged;
+        Application.Current.Deactivated -= OnAppDeactivated;
+        Application.Current.SessionEnding -= OnSessionEnding;
+        prefs.PropertyChanged -= OnPreferenceChanged;
+        store.Extensions.Changed -= ShowSelection;
+        sidebar.Detach();
+        topTabs.Detach();
+        peekTimer.Stop();
+        controlTimer.Stop();
         store.SaveAll();
         base.OnClosed(e);
     }
+}
+
+/// Onde as páginas nascem: uma janela que nunca aparece nem fecha. O motor prende cada página à janela em
+/// que ela nasceu; assim, ela pode passar de uma janela do Brisa para outra e continuar viva.
+static class Nursery
+{
+    static readonly Grid pages = new();
+    static readonly HwndSource window = Open();
+
+    static HwndSource Open()
+    {
+        const int popup = unchecked((int)0x80000000);
+        var source = new HwndSource(new HwndSourceParameters("Brisa") { WindowStyle = popup, Width = 1280, Height = 800 }) { RootVisual = pages };
+        source.AddHook(IgnoreClose);
+        return source;
+    }
+
+    /// Uma página que chama window.close() pode mandar fechar a janela em que nasceu, com todas as outras dentro.
+    static IntPtr IgnoreClose(IntPtr handle, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int close = 0x0010;
+        handled |= message == close;
+        return IntPtr.Zero;
+    }
+
+    public static void Add(WebView2 view) => pages.Children.Add(view);
+
+    public static void Remove(WebView2 view) => pages.Children.Remove(view);
 }

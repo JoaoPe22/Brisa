@@ -32,6 +32,9 @@ class SidebarView : UserControl
     /// O que a lista mostra agora, para só refazê-la quando muda.
     List<object> shown = [];
     Space? shownSpace;
+    /// Linha entre as fixadas e as outras, depois de aparecer; null se não há fixadas.
+    Border? pinnedEnd;
+    bool hasPinned;
 
     public SidebarView(BrowserStore store, MainWindow window)
     {
@@ -63,15 +66,33 @@ class SidebarView : UserControl
         list.Template = template;
 
         var middle = new Border { Child = list, Background = Brushes.Transparent, ClipToBounds = true };
-        TabView.AcceptOutside(middle, store);
+        TabView.AcceptOutside(middle, store, IsPinnedArea);
+        var pinZone = new PinZone(store, "Solte aqui para fixar", IsPinnedHidden) { Margin = new(10, 0, 10, 6) };
 
         DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(pinZone, Dock.Top);
         DockPanel.SetDock(dots, Dock.Bottom);
         DockPanel.SetDock(downloads, Dock.Bottom);
-        Content = new DockPanel { Children = { top, dots, downloads, middle } };
+        Content = new DockPanel { Children = { top, pinZone, dots, downloads, middle } };
         store.Downloads.Changed += RefreshDownloads;
         RefreshDownloads();
     }
+
+    /// A janela fechou: a lista de downloads, que é de todas, não precisa mais avisar esta.
+    public void Detach() => store.Downloads.Changed -= RefreshDownloads;
+
+    /// As fixadas vão do começo da lista até a linha.
+    bool IsPinnedArea(DragEventArgs e)
+    {
+        if (!hasPinned) return false;
+        // Em uma lista longa, a linha pode estar fora da tela: a aba continua na seção dela.
+        if (pinnedEnd is not { IsVisible: true }) return TabView.Dragged?.IsPinned == true;
+        return e.GetPosition(pinnedEnd).Y <= pinnedEnd.ActualHeight;
+    }
+
+    /// Não há fixadas, ou a lista rolou para baixo delas.
+    bool IsPinnedHidden() => !hasPinned
+        || (VisualTreeHelper.GetChildrenCount(list) > 0 && VisualTreeHelper.GetChild(list, 0) is ScrollViewer { VerticalOffset: > 0 });
 
     public void Refresh()
     {
@@ -79,19 +100,21 @@ class SidebarView : UserControl
         RefreshDots();
 
         var space = store.CurrentSpace;
-        var pinned = space.OrderedTabs.Where(t => t.IsPinned).ToList();
-        var others = space.OrderedTabs.Where(t => !t.IsPinned).ToList();
+        var pinned = store.VisibleTabs.Where(t => t.IsPinned).ToList();
+        var others = store.VisibleTabs.Where(t => !t.IsPinned).ToList();
         var usesGrid = store.Prefs.PinnedGrid;
         List<object> next = [space, space.Color, usesGrid, .. Keys(space, pinned), "|", .. Keys(space, others)];
         if (next.SequenceEqual(shown)) return;
         shown = next;
+        hasPinned = pinned.Count > 0;
+        pinnedEnd = null;
 
         var items = new List<ListItem>();
-        if (pinned.Count > 0)
+        if (hasPinned)
         {
             if (usesGrid) items.Add(new(() => PinnedGrid(pinned)));
             else items.AddRange(space.Rows(pinned).Select(row => new ListItem(() => TabRows.Build(store, row, isHorizontal: false))));
-            items.Add(new(Divider));
+            items.Add(new(() => pinnedEnd = Divider()));
         }
         items.Add(new(NewTabButton));
         items.AddRange(space.Rows(others).Select(row => new ListItem(() => TabRows.Build(store, row, isHorizontal: false))));
@@ -120,7 +143,7 @@ class SidebarView : UserControl
         return grid;
     }
 
-    static UIElement Divider()
+    static Border Divider()
     {
         var line = new Border { Height = 1, Margin = new(10, 6, 10, 6) };
         line.SetResourceReference(Border.BackgroundProperty, "DividerStrokeColorDefaultBrush");
@@ -218,18 +241,30 @@ class TopTabBar : UserControl
             scroller.ScrollToHorizontalOffset(scroller.HorizontalOffset - e.Delta);
             e.Handled = true;
         };
-        TabView.AcceptOutside(scroller, store);
+        TabView.AcceptOutside(scroller, store, IsPinnedArea);
+        var pinZone = new PinZone(store, "Fixar", IsPinnedHidden) { Margin = new(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
 
-        Content = new DockPanel { Margin = new(10, 0, 10, 0), Children = { profile, more, downloads, add, scroller } };
+        Content = new DockPanel { Margin = new(10, 0, 10, 0), Children = { profile, pinZone, more, downloads, add, scroller } };
         store.Downloads.Changed += RefreshDownloads;
         RefreshDownloads();
     }
+
+    /// A janela fechou: a lista de downloads, que é de todas, não precisa mais avisar esta.
+    public void Detach() => store.Downloads.Changed -= RefreshDownloads;
+
+    FrameworkElement? LastPinned => list.Children.OfType<FrameworkElement>().LastOrDefault(v => ((Tab[])v.Tag)[0].IsPinned);
+
+    /// As fixadas vão do começo da fileira até o fim da última delas.
+    bool IsPinnedArea(DragEventArgs e) => LastPinned is { } last && e.GetPosition(last).X <= last.ActualWidth;
+
+    /// Não há fixadas, ou a fileira rolou para além delas.
+    bool IsPinnedHidden() => LastPinned is null || scroller.HorizontalOffset > 0;
 
     public void Refresh()
     {
         profile.Refresh();
         var space = store.CurrentSpace;
-        var tabs = space.OrderedTabs;
+        var tabs = store.VisibleTabs;
         List<object> next = [space, space.Color, .. tabs.SelectMany(t => new object[] { t, t.IsPinned, (object?)space.PairOf(t) ?? "" })];
         if (!next.SequenceEqual(shown))
         {
@@ -268,6 +303,51 @@ class TopTabBar : UserControl
         store.Downloads.Changed += Close;
         popup.Closed += (_, _) => store.Downloads.Changed -= Close;
         popup.IsOpen = true;
+    }
+}
+
+/// Lugar para fixar a aba arrastada quando as fixadas não estão à vista. Só aparece durante o arrasto.
+class PinZone : Border
+{
+    readonly BrowserStore store;
+    readonly Func<bool> isNeeded;
+
+    public PinZone(BrowserStore store, string text, Func<bool> isNeeded)
+    {
+        this.store = store;
+        this.isNeeded = isNeeded;
+        Height = 32;
+        Padding = new(10, 0, 10, 0);
+        CornerRadius = new(8);
+        BorderThickness = new(1);
+        Visibility = Visibility.Collapsed;
+        SetResourceReference(BorderBrushProperty, "AccentFillColorDefaultBrush");
+        Highlight(false);
+        Child = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { Ui.Icon("\uE718", 12), new TextBlock { Text = text, FontSize = 12, Margin = new(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center } },
+        };
+        TabView.AcceptOutside(this, store, _ => true);
+        DragEnter += (_, _) => Highlight(true);
+        DragLeave += (_, _) => Highlight(false);
+        // Ouve os arrastos só enquanto está em uma janela, para não a segurar depois de fechada.
+        Loaded += (_, _) =>
+        {
+            TabView.DragChanged -= Update;
+            TabView.DragChanged += Update;
+        };
+        Unloaded += (_, _) => TabView.DragChanged -= Update;
+    }
+
+    void Highlight(bool isOn) =>
+        SetResourceReference(BackgroundProperty, isOn ? "SubtleFillColorSecondaryBrush" : "SubtleFillColorTertiaryBrush");
+
+    void Update()
+    {
+        Highlight(false);
+        Visibility = TabView.Dragged is { IsPinned: false } tab && store.CanTake(tab) && isNeeded() ? Visibility.Visible : Visibility.Collapsed;
     }
 }
 

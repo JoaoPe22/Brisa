@@ -171,7 +171,7 @@ partial class PaneHeader : UserControl
         {
             var info = item.Info!;
             Button? button = null;
-            button = Ui.IconButton("\uEA86", info.Name, () => store.Extensions.OpenPopup(item, space, button!));
+            button = Ui.IconButton("\uEA86", info.Name, () => ExtensionManager.OpenPopup(item, store, space, button!));
             if (info.Icon != null)
             {
                 button.ContentTemplate = null;
@@ -182,7 +182,7 @@ partial class PaneHeader : UserControl
             ToolTipService.SetShowOnDisabled(button, true);
 
             var menu = new ContextMenu();
-            if (info.OptionsPage != null) menu.Items.Add(Ui.Item($"Opções de {info.Name}", () => store.Extensions.OpenOptions(item)));
+            if (info.OptionsPage != null) menu.Items.Add(Ui.Item($"Opções de {info.Name}", () => ExtensionManager.OpenOptions(item, store)));
             menu.Items.Add(Ui.Item("Gerenciar extensões…", () => openSettings(SettingsPane.Extensions)));
             Ui.Watch(menu);
             button.ContextMenu = menu;
