@@ -30,6 +30,16 @@
         <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
         <key>NSAllowsLocalNetworking</key><true/>
     </dict>
+    <!-- Aba arrastada: um tipo só do Brisa, para outros apps não a aceitarem como texto. -->
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>br.dev.brisa.navegador.aba</string>
+            <key>UTTypeDescription</key><string>Aba do Brisa</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+        </dict>
+    </array>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

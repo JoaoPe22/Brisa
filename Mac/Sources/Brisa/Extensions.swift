@@ -43,7 +43,7 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
         super.init()
         controller.delegate = self
         installed = Storage.load([InstalledExtension].self, from: "extensions.json") ?? []
-        store.objectWillChange.map { _ in }
+        store.shared.anyChange
             .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification).map { _ in })
             .debounce(for: .milliseconds(1), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.sync() }
@@ -256,17 +256,18 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
         if let little = NSApp.keyWindow?.delegate as? LittleWindow {
             return store.isPrivate(little.tab) ? nil : little.tab.id
         }
-        guard let space = store.currentSpace, !space.isPrivate else { return nil }
+        guard let space = store.active.currentSpace, !space.isPrivate else { return nil }
         return space.id
     }
 
     func tabs(inWindow id: UUID) -> [Tab] {
-        if let space = store.spaces.first(where: { $0.id == id }) { return space.orderedTabs }
+        // Com as abas de todas as janelas do Brisa: para as extensões, cada perfil é uma janela.
+        if let space = store.shared.spaces.first(where: { $0.id == id }) { return space.orderedTabs }
         return store.littleWindows.first { $0.tab.id == id }.map { [$0.tab] } ?? []
     }
 
     func activeTab(inWindow id: UUID) -> Tab? {
-        if let space = store.spaces.first(where: { $0.id == id }) {
+        if let space = store.window(showing: id).spaces.first(where: { $0.id == id }) {
             return space.tabs.first { $0.id == space.selectedTabID }
         }
         return store.littleWindows.first { $0.tab.id == id }?.tab
@@ -286,17 +287,16 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
 
     func nsWindow(of windowID: UUID) -> NSWindow? {
         if let little = store.littleWindows.first(where: { $0.tab.id == windowID }) { return little.window }
-        return mainWindow
+        return store.window(showing: windowID).window
     }
-
-    private var mainWindow: NSWindow? { NSApp.windows.first { $0.frameAutosaveName == "BrisaMain" } }
 
     func focus(windowID: UUID) {
         if let little = store.littleWindows.first(where: { $0.tab.id == windowID }) {
             little.window.makeKeyAndOrderFront(nil)
         } else {
-            store.selectSpace(windowID)
-            store.showMainWindow()
+            let target = store.window(showing: windowID)
+            target.selectSpace(windowID)
+            target.showWindow()
         }
     }
 
@@ -305,7 +305,7 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
             little.window.makeKeyAndOrderFront(nil)
         } else {
             store.select(tab)
-            store.showMainWindow()
+            tab.owner?.showWindow()
         }
     }
 
@@ -380,8 +380,8 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
 
     func openOptions(_ context: WKWebExtensionContext) {
         guard let url = context.optionsPageURL else { return }
-        store.newTab(url)
-        store.showMainWindow()
+        store.active.newTab(url)
+        store.active.showWindow()
     }
 
     // MARK: WKWebExtensionControllerDelegate
@@ -406,8 +406,9 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
         let windowID = (configuration.window as? ExtensionWindow)?.id
         let spaceID = store.spaces.contains { $0.id == windowID } ? windowID : nil
         let parent = (configuration.parentTab as? ExtensionTab)?.tab
-        let tab = store.newTab(configuration.url ?? URL(string: "about:blank")!, select: configuration.shouldBeActive,
-                               after: parent, in: spaceID)
+        let target = parent?.owner ?? spaceID.map { store.window(showing: $0) } ?? store.active
+        let tab = target.newTab(configuration.url ?? URL(string: "about:blank")!, select: configuration.shouldBeActive,
+                                after: parent, in: spaceID)
         if configuration.shouldBePinned { store.togglePin(tab) }
         sync()
         completionHandler(adapter(for: tab), nil)
@@ -417,14 +418,14 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
                                 openNewWindowUsing configuration: WKWebExtension.WindowConfiguration,
                                 for extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any WKWebExtensionWindow)?, (any Error)?) -> Void) {
-        // O Brisa tem uma janela só: uma página vira janela rápida; várias viram abas do perfil atual.
+        // Uma página vira janela rápida; várias viram abas do perfil atual, na janela em uso.
         let urls = configuration.tabURLs
         if urls.count > 1 {
-            for (index, url) in urls.enumerated() { store.newTab(url, select: index == urls.count - 1) }
+            for (index, url) in urls.enumerated() { store.active.newTab(url, select: index == urls.count - 1) }
             sync()
             return completionHandler(focusedID.map { window(id: $0) }, nil)
         }
-        store.openLittleWindow(urls.first)
+        store.active.openLittleWindow(urls.first)
         sync()
         completionHandler(store.littleWindows.last.map { window(id: $0.tab.id) }, nil)
     }
@@ -476,7 +477,7 @@ final class ExtensionManager: NSObject, ObservableObject, WKWebExtensionControll
         guard let popover = action.popupPopover else { return completionHandler(CocoaError(.featureUnsupported)) }
         if let anchor = popupAnchor, anchor.window?.isVisible == true {
             popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: anchor.isFlipped ? .maxY : .minY)
-        } else if let view = NSApp.keyWindow?.contentView ?? mainWindow?.contentView {
+        } else if let view = NSApp.keyWindow?.contentView ?? store.active.window?.contentView {
             // Aberto pela própria extensão, sem clique: no canto de cima, à direita.
             let top = view.isFlipped ? 0 : view.bounds.maxY - 40
             popover.show(relativeTo: NSRect(x: view.bounds.maxX - 60, y: top, width: 40, height: 40), of: view,

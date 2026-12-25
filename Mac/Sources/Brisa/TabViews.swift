@@ -189,7 +189,7 @@ private struct MiddleClick: NSViewRepresentable {
     func updateNSView(_ view: ClickView, context: Context) { view.action = action }
 }
 
-/// Comportamento comum: clique, menu, arrastar para reordenar.
+/// Comportamento comum: clique, menu, arrastar para reordenar, fixar ou levar a outra janela.
 @MainActor
 private struct TabBehavior: ViewModifier {
     @EnvironmentObject private var store: BrowserStore
@@ -210,15 +210,15 @@ private struct TabBehavior: ViewModifier {
             .accessibilityLabel(tab.title)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .contextMenu { TabActions(store: store, tab: tab) }
-            .draggable(tab.id.uuidString)
+            .onDrag { TabDrag.shared.begin(tab) }
             .background(GeometryReader { geometry in
                 Color.clear
                     .onAppear { area.size = geometry.size }
                     .onChange(of: geometry.size) { _, newSize in area.size = newSize }
             })
             .overlay { dropIndicator }
-            .onDrop(of: [.text], delegate: TabDrop(store: store, target: tab, area: area,
-                                                   isHorizontal: isHorizontal, zone: $dropZone))
+            .onDrop(of: [TabDrag.type], delegate: TabDrop(store: store, target: tab, area: area,
+                                                           isHorizontal: isHorizontal, zone: $dropZone))
     }
 
     /// Abas lado a lado (no topo ou fixadas em grade) reordenam pela esquerda; em lista, por cima.
@@ -239,8 +239,9 @@ private struct TabBehavior: ViewModifier {
                         .padding(.trailing, 8)
                 }
                 .allowsHitTesting(false)
-        case .before:
-            ZStack(alignment: isHorizontal ? .leading : .top) {
+        case .before, .after:
+            let isAfter = dropZone == .after
+            ZStack(alignment: isHorizontal ? (isAfter ? .trailing : .leading) : (isAfter ? .bottom : .top)) {
                 Color.clear
                 Capsule()
                     .fill(Color.accentColor)
@@ -254,7 +255,8 @@ private struct TabBehavior: ViewModifier {
 }
 
 /// Onde a aba arrastada vai cair: no começo da outra muda a ordem; no resto, divide a tela.
-enum TabDropZone { case split, before }
+/// Uma que vem da outra seção, ou de outra janela, só entra na lista, antes ou depois.
+enum TabDropZone { case split, before, after }
 
 /// Tamanho da aba para o arrasto. É uma classe para que guardá-lo não redesenhe a lista
 /// a cada quadro das animações.
@@ -271,7 +273,7 @@ private struct TabDrop: DropDelegate {
     let isHorizontal: Bool
     @Binding var zone: TabDropZone?
 
-    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.text]) }
+    func validateDrop(info: DropInfo) -> Bool { TabDrag.shared.tab.map { store.canTake($0) } ?? false }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         // Só redesenha quando a zona muda, não a cada movimento do mouse.
@@ -283,21 +285,22 @@ private struct TabDrop: DropDelegate {
     func dropExited(info: DropInfo) { zone = nil }
 
     func performDrop(info: DropInfo) -> Bool {
-        let splitting = dropZone(at: info.location) == .split
+        let place = dropZone(at: info.location)
         zone = nil
-        guard let provider = info.itemProviders(for: [.text]).first else { return false }
+        guard let dragged = TabDrag.shared.drop() else { return false }
         let store = self.store, target = self.target
-        _ = provider.loadObject(ofClass: NSString.self) { object, _ in
-            guard let id = (object as? String).flatMap({ UUID(uuidString: $0) }) else { return }
-            Task { @MainActor in store.dropTab(id, on: target, splitting: splitting) }
-        }
+        // A lista é refeita: espera o arrasto terminar.
+        if let place { Task { @MainActor in store.dropTab(dragged, on: target, at: place) } }
         return true
     }
 
     /// O começo da aba (em cima, ou à esquerda) põe a arrastada antes dela; o resto divide a tela.
-    private func dropZone(at point: CGPoint) -> TabDropZone {
+    /// Entre seções ou janelas, não há divisão: arrastar para as fixadas fixa, e para fora delas desafixa.
+    private func dropZone(at point: CGPoint) -> TabDropZone? {
+        guard let dragged = TabDrag.shared.tab, dragged !== target else { return nil }
         let size = area.size
         let position = isHorizontal ? point.x / max(size.width, 1) : point.y / max(size.height, 1)
+        if dragged.isPinned != target.isPinned || dragged.owner !== store { return position < 0.5 ? .before : .after }
         return position < 0.35 ? .before : .split
     }
 }
