@@ -4,7 +4,11 @@ import WebKit
 /// Responde aos eventos de navegação e de interface de todas as abas.
 @MainActor
 final class WebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    /// O da janela principal, que acha a aba de qualquer página.
     weak var store: BrowserStore?
+
+    /// A janela em que a página está.
+    private func owner(of webView: WKWebView) -> BrowserStore? { store?.tab(for: webView)?.owner }
 
     private let webSchemes: Set<String> = ["http", "https", "about", "blob", "data", "file", "webkit-extension"]
 
@@ -28,11 +32,11 @@ final class WebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptM
             return .cancel
         }
         if navigationAction.navigationType == .linkActivated, flags.contains([.command, .option]) {
-            store?.openLittleWindow(url, from: store?.tab(for: webView))
+            owner(of: webView)?.openLittleWindow(url, from: store?.tab(for: webView))
             return .cancel
         }
         if navigationAction.navigationType == .linkActivated, flags.contains(.command) {
-            store?.newTab(url, select: flags.contains(.shift), after: store?.tab(for: webView))
+            owner(of: webView)?.newTab(url, select: flags.contains(.shift), after: store?.tab(for: webView))
             return .cancel
         }
         if navigationAction.targetFrame?.isMainFrame == true, let store {
@@ -166,7 +170,7 @@ final class WebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptM
                  createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
-        store?.openPopup(configuration: configuration, from: webView)
+        owner(of: webView)?.openPopup(configuration: configuration, from: webView)
     }
 
     func webViewDidClose(_ webView: WKWebView) {

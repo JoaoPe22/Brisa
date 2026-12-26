@@ -1,56 +1,40 @@
 import AppKit
-import Combine
 import SwiftUI
 import WebKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    private let store = BrowserStore()
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    /// O da janela principal, que existe desde antes dela.
+    private let mainStore = BrowserStore()
+    /// A primeira é a principal.
+    private var windows: [BrowserWindow] = []
     /// Criado cedo, como o Sparkle pede, para já procurar versões ao abrir.
     private let updater = Updater()
-    private var window: NSWindow!
     private var settingsWindow: NSWindow?
     private let settingsRouter = SettingsRouter()
     private var swipeMonitor: Any?
     private var controlMonitor: Any?
     private var paneMonitor: Any?
-    private var titleBarStyle: AnyCancellable?
     private var swipeDistance: CGFloat = 0
     private var swipeHandled = false
+
+    /// A janela usada por último: os menus valem para ela.
+    private var store: BrowserStore { mainStore.active }
+    private var window: NSWindow? { store.window }
+
+    private func browserWindow(_ window: NSWindow?) -> BrowserWindow? {
+        windows.first { $0.window === window }
+    }
 
     // MARK: Ciclo de vida
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
         store.prefs.applyTheme()
-        store.openSettings = { [weak self] pane in self?.showSettings(pane) }
-        store.showMainWindow = { [weak self] in self?.showWindow() }
+        mainStore.shared.openSettings = { [weak self] pane in self?.showSettings(pane) }
+        TabDrag.shared.onDropOutside = { [weak self] tab, point in self?.dropOutside(tab, at: point) }
 
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Brisa"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        window.tabbingMode = .disallowed
-        // A barra vazia só existe para o macOS centralizar os botões da janela na altura da nossa.
-        window.toolbar = NSToolbar()
-        window.titlebarSeparatorStyle = .none
-        titleBarStyle = store.prefs.$floatingPage.sink { [weak self] isFloating in
-            self?.window.toolbarStyle = isFloating ? .unified : .unifiedCompact
-        }
-        window.delegate = self
-        window.minSize = NSSize(width: 640, height: 420)
-        window.contentView = NSHostingView(fillingTitleBar: RootView()
-            .environmentObject(store)
-            .environmentObject(store.prefs))
-        if !window.setFrameUsingName("BrisaMain") { window.center() }
-        window.setFrameAutosaveName("BrisaMain")
-        window.makeKeyAndOrderFront(nil)
+        open(mainStore).window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
         swipeMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
@@ -60,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         controlMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
             guard let self else { return event }
             if event.type == .flagsChanged {
-                if !event.modifierFlags.contains(.control) { store.commitSwitcher() }
+                if !event.modifierFlags.contains(.control) { commitSwitchers() }
                 return event
             }
             // ⌃Tab: a página e o foco dos campos pegariam a tecla antes do menu.
@@ -71,27 +55,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         paneMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             // Tela dividida: o clique em uma das páginas leva o teclado para ela.
-            if let self, event.window === window, store.splitPartner != nil {
-                var view = window.contentView?.hitTest(event.locationInWindow)
+            if let self, let store = browserWindow(event.window)?.store, store.splitPartner != nil {
+                var view = event.window?.contentView?.hitTest(event.locationInWindow)
                 while let current = view, !(current is WKWebView) { view = current.superview }
                 if let webView = view as? WKWebView { store.focusPane(webView) }
             }
             return event
         }
-        store.start()
+        mainStore.start()
         // O Brisa foi aberto por um link: a janela rápida dele fica na frente.
         store.littleWindows.last?.window.makeKeyAndOrderFront(nil)
     }
 
-    func applicationDidResignActive(_ notification: Notification) { store.commitSwitcher() }
+    func applicationDidResignActive(_ notification: Notification) { commitSwitchers() }
 
-    func window(_ window: NSWindow,
-                willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions)
-        -> NSApplication.PresentationOptions { .pageFullScreen }
+    private func commitSwitchers() { windows.forEach { $0.store.commitSwitcher() } }
+
+    // MARK: Várias janelas
+
+    private func open(_ store: BrowserStore) -> BrowserWindow {
+        let opened = BrowserWindow(store: store) { [weak self] closed in
+            self?.windows.removeAll { $0 === closed }
+        }
+        windows.append(opened)
+        return opened
+    }
+
+    /// A aba arrastada não caiu em nenhuma lista. Fora do Brisa, ela vai, com a página como está, para uma
+    /// janela nova embaixo do mouse. Em tela cheia ou com zoom, vale também soltar sobre a página.
+    private func dropOutside(_ tab: Tab, at point: NSPoint) {
+        guard let origin = windows.first(where: { $0.store === tab.owner }),
+              origin.store.allTabs.contains(where: { $0 === tab }) else { return } // Fechou durante o arrasto.
+        if let under = TabDrag.brisaWindow(at: point),
+           !(under === origin.window && origin.fillsScreen && origin.isOverPage(point)) { return }
+        let place = origin.place(at: point)
+        // Sozinha, a aba já tem uma janela só dela: é a janela que vai para lá.
+        if origin.store.isAlone(tab) {
+            if !origin.fillsScreen { origin.window.setFrame(place, display: true) }
+            return
+        }
+        let opened = open(BrowserStore(sharing: origin.store))
+        opened.window.setFrame(place, display: false)
+        opened.store.start(with: tab)
+        opened.window.makeKeyAndOrderFront(nil)
+    }
 
     /// Dois dedos na horizontal, sobre a barra lateral, trocam de perfil.
     private func handleSwipe(_ event: NSEvent) {
-        guard event.window === window, event.hasPreciseScrollingDeltas, event.momentumPhase == [],
+        guard let store = browserWindow(event.window)?.store, event.hasPreciseScrollingDeltas, event.momentumPhase == [],
               store.prefs.tabLayout == .sidebar, store.tabsVisible,
               event.locationInWindow.x < Metrics.sidebarWidth else { return }
         if event.phase == .began {
@@ -114,10 +125,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let actions = SettingsActions(
                 importLinks: { [weak self] in self?.importLinks() },
                 exportTabs: { [weak self] in self?.exportTabs() },
-                clearData: { [weak self] in self?.clearData() }
+                clearData: { [weak self] in
+                    if let self { eraseData(in: mainStore) }
+                }
             )
             let view = SettingsView(router: settingsRouter, actions: actions)
-                .environmentObject(store)
+                // O da principal: as outras janelas podem fechar antes dos Ajustes.
+                .environmentObject(mainStore)
                 .environmentObject(store.prefs)
                 .environmentObject(updater)
             let newWindow = NSWindow(
@@ -163,7 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // hasVisibleWindows também conta a janela rápida e os Ajustes.
-        if !window.isVisible, !window.isMiniaturized { window.makeKeyAndOrderFront(nil) }
+        // Escondida, a principal volta com as abas dela; sem nenhuma, basta a outra janela aberta.
+        if let window = mainStore.window, !window.isVisible, !window.isMiniaturized, !mainStore.isEmpty {
+            window.makeKeyAndOrderFront(nil)
+        }
         return true
     }
 
@@ -244,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         add("Arquivo", [
             own("Nova aba", #selector(newTab), "t"),
-            // O Brisa tem uma janela só: ⌘N traz a janela de volta, pronta para digitar.
+            // Janela nova só se abre arrastando uma aba para fora: ⌘N traz a janela de volta, pronta para digitar.
             alias(#selector(newTab), "n"),
             own("Nova janela rápida", #selector(newLittleWindow), "n", [.command, .option]),
             own("Levar página para o perfil", #selector(moveLittleToSpace), "o"),
@@ -405,7 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let little, let space = store.space(of: little.tab) { store.move(little, to: space.id) }
     }
 
-    private func showWindow() { window.makeKeyAndOrderFront(nil) }
+    private func showWindow() { store.showWindow() }
 
     @objc private func newTab() {
         showWindow()
@@ -578,10 +595,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let webView = activeTab?.webView else { return }
         let operation = webView.printOperation(with: NSPrintInfo.shared)
         operation.view?.frame = webView.bounds
-        operation.runModal(for: little?.window ?? window, delegate: nil, didRun: nil, contextInfo: nil)
+        guard let owner = little?.window ?? window else { return }
+        operation.runModal(for: owner, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
-    @objc private func clearData() {
+    @objc private func clearData() { eraseData(in: store) }
+
+    private func eraseData(in store: BrowserStore) {
         let name = store.currentSpace?.name ?? ""
         let message = "Apaga o histórico, os cookies e o cache deste perfil e dos que usam os mesmos logins. "
             + "Você sairá das contas conectadas. As abas continuam abertas."

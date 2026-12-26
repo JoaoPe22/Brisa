@@ -64,7 +64,7 @@ final class LittleWindow: NSObject, ObservableObject, NSWindowDelegate {
             submit(entry.url)
         case .tab(let other):
             store.select(other)
-            store.showMainWindow()
+            other.owner?.showWindow()
             window.close()
         }
     }

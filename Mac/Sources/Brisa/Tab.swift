@@ -42,6 +42,8 @@ final class Tab: ObservableObject, Identifiable {
 
     /// Quando foi usada pela última vez; nunca, se ainda não carregou.
     var lastActive = Date.distantPast
+    /// A janela em que a aba está. Na janela rápida, aquela de onde ela saiu.
+    weak var owner: BrowserStore?
     /// Aba que abriu esta (logins em pop-up precisam da aba de origem viva).
     weak var opener: Tab?
 

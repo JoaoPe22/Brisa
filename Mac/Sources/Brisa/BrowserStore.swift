@@ -20,11 +20,47 @@ enum Suggestion: Identifiable {
     }
 }
 
-/// Estado do navegador: perfis, abas, seleção, suspensão e sessão salva.
+/// O que todas as janelas dividem: perfis, abas, janelas rápidas e históricos.
+@MainActor
+final class SharedState: ObservableObject {
+    /// Com as abas de todas as janelas. Cada uma mostra só as dela, em `BrowserStore.spaces`.
+    @Published var spaces: [Space] = []
+    @Published var littleWindows: [LittleWindow] = []
+    /// Uma por janela. A primeira é a principal, que existe enquanto o Brisa estiver aberto.
+    var windows: [BrowserStore] = []
+    /// Janela usada por último.
+    weak var lastUsed: BrowserStore?
+    /// Algo mudou em alguma janela.
+    let anyChange = PassthroughSubject<Void, Never>()
+
+    let prefs = Preferences()
+    let downloads = DownloadManager()
+    let blocker = ContentBlocker()
+    let favicons = Favicons()
+    let webDelegate = WebDelegate()
+
+    /// Abre a janela de Ajustes; definido pelo AppDelegate.
+    var openSettings: (SettingsPane) -> Void = { _ in }
+
+    var histories: [String: History] = [:]
+    var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    var privateDataStore = WKWebsiteDataStore.nonPersistent()
+    var closedTabs: [(url: URL, title: String, spaceID: UUID)] = []
+    var saveTask: Task<Void, Never>?
+    /// Guardado sem tipo: o tipo só existe no macOS 15.4 ou mais novo.
+    var extensionManager: AnyObject?
+}
+
+/// Estado do navegador: perfis, abas, seleção, suspensão e sessão salva. Há um por janela.
 @MainActor
 final class BrowserStore: ObservableObject {
-    @Published private(set) var spaces: [Space] = []
+    let shared: SharedState
+    /// A janela deste estado; definida pela BrowserWindow.
+    weak var window: NSWindow?
+
     @Published private(set) var currentSpaceID: UUID
+    /// A aba escolhida em cada perfil, nesta janela.
+    @Published private var selection: [UUID: UUID] = [:]
     @Published var commandMode: CommandMode?
     @Published var isFinding = false
     @Published var findText = ""
@@ -43,44 +79,34 @@ final class BrowserStore: ObservableObject {
     /// Sentido da última troca de perfil, para a animação acompanhar.
     private(set) var movedForward = true
 
-    let prefs = Preferences()
+    var prefs: Preferences { shared.prefs }
+    var downloads: DownloadManager { shared.downloads }
+    var blocker: ContentBlocker { shared.blocker }
+    var favicons: Favicons { shared.favicons }
+    var openSettings: (SettingsPane) -> Void { shared.openSettings }
+    var littleWindows: [LittleWindow] { shared.littleWindows }
 
-    let downloads = DownloadManager()
-    let blocker = ContentBlocker()
-    let favicons = Favicons()
-
-    /// Abre a janela de Ajustes; definido pelo AppDelegate.
-    var openSettings: (SettingsPane) -> Void = { _ in }
-
-    /// Traz a janela principal para a frente; definido pelo AppDelegate.
-    var showMainWindow: () -> Void = {}
-    @Published private(set) var littleWindows: [LittleWindow] = []
-
-    private var histories: [String: History] = [:]
-    private var dataStores: [UUID: WKWebsiteDataStore] = [:]
-    private let webDelegate = WebDelegate()
-    private var privateDataStore = WKWebsiteDataStore.nonPersistent()
-    private var closedTabs: [(url: URL, title: String, spaceID: UUID)] = []
-    private var saveTask: Task<Void, Never>?
+    private var bag = Set<AnyCancellable>()
     private var idleTimer: AnyCancellable?
     private var memoryPressure: DispatchSourceMemoryPressure?
-    /// Guardado sem tipo: o tipo só existe no macOS 15.4 ou mais novo.
-    private var extensionManager: AnyObject?
 
     @available(macOS 15.4, *)
     var extensions: ExtensionManager {
-        if let manager = extensionManager as? ExtensionManager { return manager }
-        let manager = ExtensionManager(store: self)
-        extensionManager = manager
+        if let manager = shared.extensionManager as? ExtensionManager { return manager }
+        let manager = ExtensionManager(store: main)
+        shared.extensionManager = manager
         return manager
     }
 
     // MARK: Início
 
+    /// A janela principal, com a sessão salva.
     init() {
+        shared = SharedState()
         tabsVisible = UserDefaults.standard.object(forKey: "sidebarVisible") as? Bool ?? true
 
         var restored: [Space] = []
+        var selected: [UUID: UUID] = [:]
         let saved = Storage.load(SavedSession.self, from: "session.json")
         for (index, savedSpace) in (saved?.spaces ?? []).enumerated() {
             let colors = ProfileColor.allCases
@@ -95,8 +121,8 @@ final class BrowserStore: ObservableObject {
                 Tab(url: tab.url.flatMap { URL(string: $0) }, title: tab.title, isPinned: tab.isPinned,
                     homeURL: tab.homeURL.flatMap { URL(string: $0) }, icon: tab.icon.flatMap { SiteIcon(data: $0) })
             }
-            if let selected = savedSpace.selectedIndex, space.tabs.indices.contains(selected) {
-                space.selectedTabID = space.tabs[selected].id
+            if let index = savedSpace.selectedIndex, space.tabs.indices.contains(index) {
+                selected[space.id] = space.tabs[index].id
             }
             let tabs = space.tabs
             space.splits = (savedSpace.splits ?? []).compactMap { pair in
@@ -108,11 +134,27 @@ final class BrowserStore: ObservableObject {
         if restored.isEmpty { restored = [Space(name: "Pessoal")] }
         let index = saved?.currentIndex ?? 0
         currentSpaceID = restored[restored.indices.contains(index) ? index : 0].id
-        spaces = restored
-
-        webDelegate.store = self
+        selection = selected
+        restored.flatMap { $0.tabs }.forEach { $0.owner = self }
+        shared.spaces = restored
+        shared.webDelegate.store = self
+        join()
         // Antes da primeira página, para todas já nascerem com as extensões.
         if #available(macOS 15.4, *) { _ = extensions }
+    }
+
+    /// Outra janela, com os mesmos perfis. Começa vazia: a aba dela chega em `start(with:)`.
+    init(sharing other: BrowserStore) {
+        shared = other.shared
+        tabsVisible = other.tabsVisible
+        currentSpaceID = other.currentSpaceID
+        join()
+    }
+
+    private func join() {
+        shared.windows.append(self)
+        shared.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
+        objectWillChange.sink { [shared] _ in shared.anyChange.send() }.store(in: &bag)
     }
 
     /// Chamado quando a janela está pronta.
@@ -141,9 +183,22 @@ final class BrowserStore: ObservableObject {
 
     // MARK: Consultas
 
-    var allTabs: [Tab] { spaces.flatMap { $0.tabs } + littleWindows.map { $0.tab } }
+    /// De todas as janelas.
+    var allTabs: [Tab] { shared.spaces.flatMap { $0.tabs } + littleWindows.map { $0.tab } }
 
-    var currentSpace: Space? { spaces.first { $0.id == currentSpaceID } }
+    private var ownTabs: [Tab] { shared.spaces.flatMap { $0.tabs }.filter { $0.owner === self } }
+
+    /// Perfis só com as abas desta janela, e a escolhida nela.
+    var spaces: [Space] { shared.spaces.map { own($0) } }
+
+    var currentSpace: Space? { shared.spaces.first { $0.id == currentSpaceID }.map { own($0) } }
+
+    private func own(_ space: Space) -> Space {
+        var space = space
+        space.tabs.removeAll { $0.owner !== self }
+        space.selectedTabID = selection[space.id]
+        return space
+    }
 
     var selectedTab: Tab? {
         guard let space = currentSpace else { return nil }
@@ -157,14 +212,15 @@ final class BrowserStore: ObservableObject {
     var splitPartner: Tab? { selectedTab.flatMap { partner(of: $0) } }
 
     func partner(of tab: Tab) -> Tab? {
-        guard let place = locate(tab), let pair = spaces[place.space].pair(of: tab.id) else { return nil }
+        guard let place = locate(tab), let pair = shared.spaces[place.space].pair(of: tab.id) else { return nil }
         let id = pair.partner(of: tab.id)
-        return spaces[place.space].tabs.first { $0.id == id }
+        return shared.spaces[place.space].tabs.first { $0.id == id }
     }
 
-    /// Aba na tela agora: a selecionada ou a que está ao lado dela.
+    /// Aba na tela agora, em qualquer janela: a selecionada ou a que está ao lado dela.
     func isShowing(_ tab: Tab) -> Bool {
-        tab.id == selectedTab?.id || tab.id == splitPartner?.id
+        if let owner = tab.owner, owner !== self { return owner.isShowing(tab) }
+        return tab.id == selectedTab?.id || tab.id == splitPartner?.id
     }
 
     func tab(for webView: WKWebView) -> Tab? {
@@ -177,9 +233,9 @@ final class BrowserStore: ObservableObject {
 
     /// Perfil da aba, esteja ela em uma lista ou na janela rápida.
     func space(of tab: Tab) -> Space? {
-        if let place = locate(tab) { return spaces[place.space] }
+        if let place = locate(tab) { return shared.spaces[place.space] }
         guard let little = littleWindow(of: tab) else { return nil }
-        return spaces.first { $0.id == little.spaceID } ?? currentSpace
+        return shared.spaces.first { $0.id == little.spaceID } ?? currentSpace
     }
 
     private func littleWindow(of tab: Tab) -> LittleWindow? {
@@ -187,7 +243,7 @@ final class BrowserStore: ObservableObject {
     }
 
     private func locate(_ tab: Tab) -> (space: Int, tab: Int)? {
-        for (spaceIndex, space) in spaces.enumerated() {
+        for (spaceIndex, space) in shared.spaces.enumerated() {
             if let tabIndex = space.tabs.firstIndex(where: { $0.id == tab.id }) {
                 return (spaceIndex, tabIndex)
             }
@@ -196,7 +252,109 @@ final class BrowserStore: ObservableObject {
     }
 
     private var currentIndex: Int {
-        spaces.firstIndex { $0.id == currentSpaceID } ?? 0
+        shared.spaces.firstIndex { $0.id == currentSpaceID } ?? 0
+    }
+
+    // MARK: Várias janelas
+
+    private var main: BrowserStore { shared.windows[0] }
+    var isMain: Bool { main === self }
+
+    /// Janela usada por último.
+    var active: BrowserStore { shared.lastUsed ?? main }
+
+    /// A janela em uso, se estiver neste perfil; senão, outra que esteja nele; senão, a principal.
+    func window(showing spaceID: UUID) -> BrowserStore {
+        ([active] + shared.windows).first { $0.currentSpaceID == spaceID } ?? main
+    }
+
+    /// Traz esta janela para a frente.
+    func showWindow() { window?.makeKeyAndOrderFront(nil) }
+
+    /// É a única aba da janela, contando todos os perfis.
+    func isAlone(_ tab: Tab) -> Bool { ownTabs.allSatisfy { $0 === tab } }
+
+    /// As abas saíram todas daqui, e há outra janela aberta.
+    var isEmpty: Bool { shared.windows.count > 1 && ownTabs.isEmpty }
+
+    /// Como em outros navegadores, uma janela sem abas só fica aberta se for a única.
+    private func closeIfEmpty() {
+        guard isEmpty else { return }
+        // Depois: a aba que saiu ainda está sendo entregue à outra janela.
+        Task { @MainActor [weak self] in
+            guard let self, self.isEmpty else { return }
+            self.window?.close()
+        }
+    }
+
+    /// A janela acabou de abrir para esta aba, que vem de outra.
+    func start(with tab: Tab) {
+        if let space = space(of: tab) { currentSpaceID = space.id }
+        take(tab)
+        select(tab)
+    }
+
+    /// A aba arrastada pode cair no perfil da tela? Anônimas e comuns não se misturam.
+    func canTake(_ tab: Tab) -> Bool {
+        tab.owner === self || isPrivate(tab) == (currentSpace?.isPrivate ?? false)
+    }
+
+    /// Traz a aba de outra janela, com a página como está.
+    private func take(_ tab: Tab) {
+        guard let origin = tab.owner, origin !== self, let place = locate(tab) else { return }
+        let spaceID = shared.spaces[place.space].id
+        let wasSelected = origin.selection[spaceID] == tab.id
+        let next = origin.next(after: tab)
+        shared.spaces[place.space].splits.removeAll { $0.contains(tab.id) }
+        origin.switcher = nil
+        tab.owner = self
+        if wasSelected {
+            origin.isFinding = false
+            origin.selection[spaceID] = next?.id
+            if origin.currentSpaceID == spaceID { origin.wakeShown() }
+        }
+        scheduleSave()
+        origin.closeIfEmpty()
+    }
+
+    /// Traz a aba para esta janela e para o perfil da tela. Devolve true se ela veio de outra.
+    private func takeHere(_ tab: Tab) -> Bool {
+        guard tab.owner !== self else { return false }
+        take(tab)
+        move(tab, to: currentSpaceID)
+        return true
+    }
+
+    /// A pessoa fechou esta janela. As abas fecham com ela e voltam com ⇧⌘T; as fixadas vão para a principal,
+    /// que nunca sai: fechada, ela só se esconde.
+    func leave() {
+        guard !isMain else { return }
+        let main = self.main
+        isFinding = false
+        switcher = nil
+        for little in littleWindows where little.tab.owner === self { little.tab.owner = main }
+        let hadPrivate = ownTabs.contains { isPrivate($0) }
+        for tab in ownTabs {
+            guard let place = locate(tab) else { continue }
+            if tab.isPinned {
+                tab.returnHome()
+                tab.owner = main
+                continue
+            }
+            shared.spaces[place.space].splits.removeAll { $0.contains(tab.id) }
+            rememberClosed(tab, in: shared.spaces[place.space])
+            shared.spaces[place.space].tabs.remove(at: place.tab)
+            tab.discard()
+        }
+        shared.windows.removeAll { $0 === self }
+        if shared.lastUsed === self { shared.lastUsed = nil }
+        // Eram as últimas abas anônimas: a sessão termina.
+        if hadPrivate, let space = shared.spaces.first(where: { $0.isPrivate }), space.tabs.isEmpty {
+            main.deleteSpace(space.id)
+        }
+        // As fixadas mudaram de janela sem mudar de lugar: avisa a principal.
+        shared.objectWillChange.send()
+        main.scheduleSave()
     }
 
     // MARK: Abas
@@ -207,7 +365,7 @@ final class BrowserStore: ObservableObject {
         insert(tab, after: neighbor, in: spaceID)
         if select {
             self.select(tab)
-            if let neighbor, littleWindow(of: neighbor) != nil { showMainWindow() }
+            if let neighbor, littleWindow(of: neighbor) != nil { showWindow() }
         } else {
             wake(tab)
         }
@@ -216,21 +374,28 @@ final class BrowserStore: ObservableObject {
     }
 
     private func insert(_ tab: Tab, after neighbor: Tab?, in spaceID: UUID? = nil) {
+        tab.owner = self
         if let neighbor, let place = locate(neighbor) {
-            spaces[place.space].tabs.insert(tab, at: place.tab + 1)
+            shared.spaces[place.space].tabs.insert(tab, at: place.tab + 1)
         } else {
             let owner = spaceID ?? neighbor.flatMap { space(of: $0) }?.id
-            let index = spaces.firstIndex { $0.id == owner } ?? currentIndex
-            spaces[index].tabs.append(tab)
+            let index = shared.spaces.firstIndex { $0.id == owner } ?? currentIndex
+            shared.spaces[index].tabs.append(tab)
         }
     }
 
     func select(_ tab: Tab) {
         guard let place = locate(tab) else { return }
+        // Está em outra janela: é ela que vem para a frente.
+        if let owner = tab.owner, owner !== self {
+            owner.select(tab)
+            owner.showWindow()
+            return
+        }
         selectedTab?.lastActive = Date()
         isFinding = false
-        currentSpaceID = spaces[place.space].id
-        spaces[place.space].selectedTabID = tab.id
+        currentSpaceID = shared.spaces[place.space].id
+        selection[currentSpaceID] = tab.id
         wakeShown()
         scheduleSave()
     }
@@ -240,15 +405,15 @@ final class BrowserStore: ObservableObject {
     /// Põe `other` à direita de `tab`, desfazendo pares anteriores das duas.
     func split(_ tab: Tab, with other: Tab) {
         guard tab.id != other.id, let place = locate(tab), let otherPlace = locate(other),
-              place.space == otherPlace.space else { return }
-        spaces[place.space].splits.removeAll { $0.contains(tab.id) || $0.contains(other.id) }
-        spaces[place.space].splits.append(TabPair(left: tab.id, right: other.id))
+              place.space == otherPlace.space, tab.owner === other.owner else { return }
+        shared.spaces[place.space].splits.removeAll { $0.contains(tab.id) || $0.contains(other.id) }
+        shared.spaces[place.space].splits.append(TabPair(left: tab.id, right: other.id))
         select(other)
     }
 
     func unsplit(_ tab: Tab) {
         guard let place = locate(tab) else { return }
-        spaces[place.space].splits.removeAll { $0.contains(tab.id) }
+        shared.spaces[place.space].splits.removeAll { $0.contains(tab.id) }
         scheduleSave()
     }
 
@@ -260,24 +425,42 @@ final class BrowserStore: ObservableObject {
         if let recent { split(tab, with: recent) }
     }
 
-    /// Aba arrastada sobre outra: no meio, divide a tela com ela; na borda, muda de lugar
-    /// e, se sair de perto do seu par, desfaz a divisão.
-    func dropTab(_ id: UUID, on target: Tab, splitting: Bool) {
-        guard id != target.id, let dragged = allTabs.first(where: { $0.id == id }) else { return }
-        if splitting {
-            if partner(of: target)?.id != id { split(target, with: dragged) }
-        } else {
-            if partner(of: dragged)?.id != target.id { unsplit(dragged) }
-            reorder(id, before: target)
+    /// Aba arrastada sobre outra: no meio, divide a tela com ela; na borda, muda de lugar, adotando a seção
+    /// dela, e, se sair de perto do seu par, desfaz a divisão.
+    func dropTab(_ tab: Tab, on target: Tab, at zone: TabDropZone) {
+        guard tab.id != target.id, locate(tab) != nil, canTake(tab) else { return }
+        let isNew = takeHere(tab)
+        if zone == .split {
+            if partner(of: target)?.id != tab.id { split(target, with: tab) }
+            return
         }
+        if partner(of: tab)?.id != target.id { unsplit(tab) }
+        guard let origin = locate(tab), let goal = locate(target), origin.space == goal.space else { return }
+        shared.spaces[goal.space].tabs.remove(at: origin.tab)
+        tab.isPinned = target.isPinned
+        let index = shared.spaces[goal.space].tabs.firstIndex { $0.id == target.id } ?? 0
+        shared.spaces[goal.space].tabs.insert(tab, at: zone == .after ? index + 1 : index)
+        finishDrop(tab, isNew: isNew)
     }
 
-    /// Aba arrastada para um espaço vazio da lista: sai do par.
-    func dropTabOutside(_ items: [String]) -> Bool {
-        guard let id = items.first.flatMap({ UUID(uuidString: $0) }),
-              let tab = allTabs.first(where: { $0.id == id }), partner(of: tab) != nil else { return false }
-        unsplit(tab)
-        return true
+    /// Aba arrastada para um espaço vazio da lista: sai do par e, se vier da outra seção, é fixada ou desafixada.
+    func dropTab(_ tab: Tab, pinned isPinned: Bool) {
+        guard locate(tab) != nil, canTake(tab) else { return }
+        let isNew = takeHere(tab)
+        if partner(of: tab) != nil { unsplit(tab) }
+        guard isNew || tab.isPinned != isPinned, let place = locate(tab) else { return }
+        shared.spaces[place.space].tabs.remove(at: place.tab)
+        tab.isPinned = isPinned
+        shared.spaces[place.space].tabs.append(tab)
+        finishDrop(tab, isNew: isNew)
+    }
+
+    private func finishDrop(_ tab: Tab, isNew: Bool) {
+        if isNew {
+            select(tab)
+            showWindow()
+        }
+        scheduleSave()
     }
 
     /// Clique em uma das páginas divididas: ela passa a receber o teclado.
@@ -293,41 +476,47 @@ final class BrowserStore: ObservableObject {
             return
         }
         guard let place = locate(tab) else { return }
-        let space = spaces[place.space]
-        let wasSelected = space.selectedTabID == tab.id
-        let partner = self.partner(of: tab)
-        spaces[place.space].splits.removeAll { $0.contains(tab.id) }
-
-        // Vizinha na ordem visual, para a seleção não pular para longe.
-        let ordered = space.orderedTabs
-        let position = ordered.firstIndex { $0.id == tab.id } ?? 0
-        let others = ordered.filter { $0.id != tab.id && !$0.isPinned }
-        let following = ordered.dropFirst(position + 1).first { !$0.isPinned }
-        let next = partner ?? tab.opener.flatMap { opener in ordered.first { $0.id == opener.id } }
-            ?? following ?? others.last
+        if let owner = tab.owner, owner !== self { return owner.close(tab, remember: remember) }
+        let space = shared.spaces[place.space]
+        let wasSelected = selection[space.id] == tab.id
+        let next = self.next(after: tab)
+        shared.spaces[place.space].splits.removeAll { $0.contains(tab.id) }
 
         if tab.isPinned {
             // Como no Arc: fechar uma aba fixada só a descarrega.
             tab.returnHome()
         } else {
             if remember { rememberClosed(tab, in: space) }
-            spaces[place.space].tabs.remove(at: place.tab)
+            shared.spaces[place.space].tabs.remove(at: place.tab)
             tab.discard()
         }
 
         if wasSelected {
-            spaces[place.space].selectedTabID = next?.id
+            selection[space.id] = next?.id
             if let next, space.id == currentSpaceID { wake(next) }
         }
         // Fechar a última aba anônima encerra a sessão e apaga os cookies dela.
-        if space.isPrivate, spaces[place.space].tabs.isEmpty { deleteSpace(space.id) }
+        if space.isPrivate, shared.spaces[place.space].tabs.isEmpty { deleteSpace(space.id) }
         scheduleSave()
+        closeIfEmpty()
+    }
+
+    /// Quem é escolhida quando esta aba sai da janela.
+    private func next(after tab: Tab) -> Tab? {
+        guard let place = locate(tab) else { return nil }
+        // Vizinha na ordem visual, para a seleção não pular para longe.
+        let ordered = own(shared.spaces[place.space]).orderedTabs
+        let position = ordered.firstIndex { $0.id == tab.id } ?? 0
+        let others = ordered.filter { $0.id != tab.id && !$0.isPinned }
+        let following = ordered.dropFirst(position + 1).first { !$0.isPinned }
+        return partner(of: tab) ?? tab.opener.flatMap { opener in ordered.first { $0.id == opener.id } }
+            ?? following ?? others.last
     }
 
     private func rememberClosed(_ tab: Tab, in space: Space) {
         guard !space.isPrivate, let url = tab.url else { return }
-        closedTabs.append((url, tab.title, space.id))
-        if closedTabs.count > 100 { closedTabs.removeFirst() }
+        shared.closedTabs.append((url, tab.title, space.id))
+        if shared.closedTabs.count > 100 { shared.closedTabs.removeFirst() }
     }
 
     /// ⇧⌘K. As abas fechadas voltam, uma a uma, com ⇧⌘T.
@@ -350,45 +539,33 @@ final class BrowserStore: ObservableObject {
     }
 
     func reopenClosedTab() {
-        guard let last = closedTabs.popLast() else { return }
-        if spaces.contains(where: { $0.id == last.spaceID }) { currentSpaceID = last.spaceID }
+        guard let last = shared.closedTabs.popLast() else { return }
+        if shared.spaces.contains(where: { $0.id == last.spaceID }) { currentSpaceID = last.spaceID }
         newTab(last.url).title = last.title
     }
 
     func togglePin(_ tab: Tab) {
         tab.isPinned.toggle()
-        objectWillChange.send()
+        shared.objectWillChange.send()
         scheduleSave()
-    }
-
-    /// Arrastar e soltar: coloca a aba antes de outra, adotando a seção dela.
-    @discardableResult
-    func reorder(_ tabID: UUID, before target: Tab) -> Bool {
-        guard tabID != target.id, let destination = locate(target),
-              let origin = spaces[destination.space].tabs.firstIndex(where: { $0.id == tabID }) else { return false }
-        let tab = spaces[destination.space].tabs.remove(at: origin)
-        tab.isPinned = target.isPinned
-        let index = spaces[destination.space].tabs.firstIndex { $0.id == target.id } ?? 0
-        spaces[destination.space].tabs.insert(tab, at: index)
-        scheduleSave()
-        return true
     }
 
     func move(_ tab: Tab, to spaceID: UUID) {
         guard let place = locate(tab),
-              let target = spaces.firstIndex(where: { $0.id == spaceID }),
+              let target = shared.spaces.firstIndex(where: { $0.id == spaceID }),
               target != place.space,
-              spaces[target].isPrivate == spaces[place.space].isPrivate else { return }
-        let wasSelected = spaces[place.space].selectedTabID == tab.id
+              shared.spaces[target].isPrivate == shared.spaces[place.space].isPrivate else { return }
+        let origin = shared.spaces[place.space].id
+        let wasSelected = selection[origin] == tab.id
         // Com logins diferentes, a página precisa renascer com os cookies do destino.
-        if dataStore(for: spaces[place.space]) !== dataStore(for: spaces[target]) { tab.suspend() }
-        spaces[place.space].splits.removeAll { $0.contains(tab.id) }
-        spaces[place.space].tabs.remove(at: place.tab)
-        spaces[target].tabs.append(tab)
+        if dataStore(for: shared.spaces[place.space]) !== dataStore(for: shared.spaces[target]) { tab.suspend() }
+        shared.spaces[place.space].splits.removeAll { $0.contains(tab.id) }
+        shared.spaces[place.space].tabs.remove(at: place.tab)
+        shared.spaces[target].tabs.append(tab)
         if wasSelected {
-            let next = spaces[place.space].tabs.last
-            spaces[place.space].selectedTabID = next?.id
-            if let next, spaces[place.space].id == currentSpaceID { wake(next) }
+            let next = own(shared.spaces[place.space]).tabs.last
+            selection[origin] = next?.id
+            if let next, origin == currentSpaceID { wake(next) }
         }
         scheduleSave()
     }
@@ -451,52 +628,56 @@ final class BrowserStore: ObservableObject {
 
     private func present(_ tab: Tab, like origin: Tab?) {
         let spaceID = origin.flatMap { space(of: $0)?.id } ?? currentSpaceID
-        let little = LittleWindow(tab: tab, spaceID: spaceID, store: self)
-        littleWindows.append(little)
+        tab.owner = self
+        // Com o estado da principal, que não acaba se a janela de origem fechar.
+        let little = LittleWindow(tab: tab, spaceID: spaceID, store: main)
+        shared.littleWindows.append(little)
         little.window.makeKeyAndOrderFront(nil)
     }
 
-    /// Vira uma aba do perfil. Se os logins forem os mesmos, a página continua como está.
+    /// Vira uma aba do perfil, na janela de onde ela saiu. Se os logins forem os mesmos, a página continua como está.
     func move(_ little: LittleWindow, to spaceID: UUID) {
+        if let owner = little.tab.owner, owner !== self { return owner.move(little, to: spaceID) }
         guard let origin = space(of: little.tab),
-              let target = spaces.firstIndex(where: { $0.id == spaceID }),
-              spaces[target].isPrivate == origin.isPrivate else { return }
-        littleWindows.removeAll { $0 === little }
+              let target = shared.spaces.firstIndex(where: { $0.id == spaceID }),
+              shared.spaces[target].isPrivate == origin.isPrivate else { return }
+        shared.littleWindows.removeAll { $0 === little }
         little.window.close()
-        if dataStore(for: origin) !== dataStore(for: spaces[target]) { little.tab.suspend() }
-        spaces[target].tabs.append(little.tab)
+        if dataStore(for: origin) !== dataStore(for: shared.spaces[target]) { little.tab.suspend() }
+        little.tab.owner = self
+        shared.spaces[target].tabs.append(little.tab)
         commandMode = nil
         select(little.tab)
-        showMainWindow()
+        showWindow()
     }
 
     func littleWindowDidClose(_ little: LittleWindow) {
         // Já fora da lista: a página foi para um perfil e continua viva.
         guard littleWindows.contains(where: { $0 === little }) else { return }
         if little.isRemembered, let space = space(of: little.tab) { rememberClosed(little.tab, in: space) }
-        littleWindows.removeAll { $0 === little }
+        shared.littleWindows.removeAll { $0 === little }
         little.tab.discard()
     }
 
     // MARK: Perfis
 
     func addSpace(name: String, isPrivate: Bool = false) {
-        let used = Set(spaces.map { $0.color })
+        let used = Set(shared.spaces.map { $0.color })
         let color = ProfileColor.allCases.first { !used.contains($0) } ?? .teal
         let space = Space(
             name: name,
             color: isPrivate ? .graphite : color,
-            symbol: isPrivate ? "eyeglasses" : Space.symbols[spaces.count % Space.symbols.count],
+            symbol: isPrivate ? "eyeglasses" : Space.symbols[shared.spaces.count % Space.symbols.count],
             hasOwnLogins: !isPrivate,
             isPrivate: isPrivate
         )
-        spaces.append(space)
+        shared.spaces.append(space)
         selectSpace(space.id)
         commandMode = .newTab
     }
 
     func openPrivateSpace() {
-        if let existing = spaces.first(where: { $0.isPrivate }) {
+        if let existing = shared.spaces.first(where: { $0.isPrivate }) {
             selectSpace(existing.id)
             commandMode = .newTab
         } else {
@@ -505,7 +686,7 @@ final class BrowserStore: ObservableObject {
     }
 
     func selectSpace(_ id: UUID) {
-        guard let target = spaces.firstIndex(where: { $0.id == id }) else { return }
+        guard let target = shared.spaces.firstIndex(where: { $0.id == id }) else { return }
         movedForward = target >= currentIndex
         selectedTab?.lastActive = Date()
         isFinding = false
@@ -515,38 +696,39 @@ final class BrowserStore: ObservableObject {
     }
 
     func selectSpace(number: Int) {
-        if spaces.indices.contains(number - 1) { selectSpace(spaces[number - 1].id) }
+        if shared.spaces.indices.contains(number - 1) { selectSpace(shared.spaces[number - 1].id) }
     }
 
     func cycleSpace(by step: Int) {
+        let spaces = shared.spaces
         guard spaces.count > 1 else { return }
         selectSpace(spaces[(currentIndex + step + spaces.count) % spaces.count].id)
     }
 
     func updateSpace(_ id: UUID, _ change: (inout Space) -> Void) {
-        guard let index = spaces.firstIndex(where: { $0.id == id }) else { return }
-        change(&spaces[index])
+        guard let index = shared.spaces.firstIndex(where: { $0.id == id }) else { return }
+        change(&shared.spaces[index])
         scheduleSave()
     }
 
     /// Liga ou desliga os logins próprios. As páginas abertas são recarregadas com os novos cookies.
     func setOwnLogins(_ isOn: Bool, for id: UUID) {
-        guard let index = spaces.firstIndex(where: { $0.id == id }),
-              !spaces[index].isPrivate, spaces[index].hasOwnLogins != isOn else { return }
+        guard let index = shared.spaces.firstIndex(where: { $0.id == id }),
+              !shared.spaces[index].isPrivate, shared.spaces[index].hasOwnLogins != isOn else { return }
         let little = littleWindows.filter { $0.spaceID == id }.map { $0.tab }
-        (spaces[index].tabs + little).forEach { $0.suspend() }
-        spaces[index].hasOwnLogins = isOn
+        (shared.spaces[index].tabs + little).forEach { $0.suspend() }
+        shared.spaces[index].hasOwnLogins = isOn
         little.filter { $0.url != nil }.forEach { wake($0) }
-        if id == currentSpaceID { wakeShown() }
+        for window in shared.windows where window.currentSpaceID == id { window.wakeShown() }
         scheduleSave()
     }
 
     private func dataStore(for space: Space) -> WKWebsiteDataStore {
-        if space.isPrivate { return privateDataStore }
+        if space.isPrivate { return shared.privateDataStore }
         guard space.hasOwnLogins else { return .default() }
-        if let existing = dataStores[space.id] { return existing }
+        if let existing = shared.dataStores[space.id] { return existing }
         let store = WKWebsiteDataStore(forIdentifier: space.id)
-        dataStores[space.id] = store
+        shared.dataStores[space.id] = store
         return store
     }
 
@@ -554,9 +736,9 @@ final class BrowserStore: ObservableObject {
     private func history(for space: Space) -> History? {
         guard !space.isPrivate else { return nil }
         let file = space.hasOwnLogins ? "history-\(space.id.uuidString).json" : "history.json"
-        if let existing = histories[file] { return existing }
+        if let existing = shared.histories[file] { return existing }
         let history = History(file: file)
-        histories[file] = history
+        shared.histories[file] = history
         return history
     }
 
@@ -577,27 +759,30 @@ final class BrowserStore: ObservableObject {
     }
 
     func closePrivateSpace() {
-        if let space = spaces.first(where: { $0.isPrivate }) { deleteSpace(space.id) }
+        if let space = shared.spaces.first(where: { $0.isPrivate }) { deleteSpace(space.id) }
     }
 
     func deleteSpace(_ id: UUID) {
-        guard spaces.count > 1, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
-        let space = spaces[index]
+        guard shared.spaces.count > 1, let index = shared.spaces.firstIndex(where: { $0.id == id }) else { return }
+        let space = shared.spaces[index]
+        let neighborID = shared.spaces[index == 0 ? 1 : index - 1].id
         for little in littleWindows where little.spaceID == id { close(little.tab, remember: false) }
-        if currentSpaceID == id {
-            selectSpace(spaces[index == 0 ? 1 : index - 1].id)
+        for window in shared.windows {
+            if window.currentSpaceID == id { window.selectSpace(neighborID) }
+            window.selection[id] = nil
         }
-        spaces.removeAll { $0.id == id }
+        shared.spaces.removeAll { $0.id == id }
         space.tabs.forEach { $0.discard() }
         if space.isPrivate {
             // Descarta cookies e cache da navegação anônima.
-            privateDataStore = WKWebsiteDataStore.nonPersistent()
+            shared.privateDataStore = WKWebsiteDataStore.nonPersistent()
             downloads.forgetPrivate()
             blocker.forgetPrivate()
         } else {
             eraseOwnData(of: space)
         }
         scheduleSave()
+        shared.windows.forEach { $0.closeIfEmpty() }
     }
 
     /// Apaga histórico, cookies e cache próprios do perfil. Mesmo com os logins próprios
@@ -608,7 +793,7 @@ final class BrowserStore: ObservableObject {
         if let history = self.history(for: own) {
             history.deleteFile()
             // Fora da lista, para não voltar como arquivo vazio ao sair do Brisa.
-            histories = histories.filter { $0.value !== history }
+            shared.histories = shared.histories.filter { $0.value !== history }
         }
         dataStore(for: own).removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -668,7 +853,7 @@ final class BrowserStore: ObservableObject {
         }
         guard !query.isEmpty else { return [] }
         // Abas anônimas só aparecem nas sugestões do próprio perfil anônimo.
-        let candidates = spaces.filter { !$0.isPrivate || $0.id == space.id }.flatMap { $0.tabs }
+        let candidates = shared.spaces.filter { !$0.isPrivate || $0.id == space.id }.flatMap { $0.tabs }
         let tabs = candidates.filter { tab in
             tab.id != current?.id
                 && (tab.title.lowercased().contains(query)
@@ -688,7 +873,7 @@ final class BrowserStore: ObservableObject {
     private func wake(_ tab: Tab, restoring: Bool = true) {
         tab.lastActive = Date()
         guard tab.webView == nil, let space = space(of: tab) else { return }
-        tab.onInPageNavigation = { [weak self] in self?.recordInPageNavigation($0) }
+        tab.onInPageNavigation = { $0.owner?.recordInPageNavigation($0) }
         tab.attach(makeWebView(dataStore: dataStore(for: space), isPrivate: space.isPrivate, url: tab.url))
         if restoring { tab.restore() }
     }
@@ -710,7 +895,7 @@ final class BrowserStore: ObservableObject {
         // Habilita "Inspecionar elemento" no clique direito.
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.userContentController.addUserScript(Drafts.script)
-        config.userContentController.add(webDelegate, contentWorld: Drafts.world, name: Drafts.handlerName)
+        config.userContentController.add(shared.webDelegate, contentWorld: Drafts.world, name: Drafts.handlerName)
         blocker.apply(to: config.userContentController, host: nil, isPrivate: false)
         return prepare(WKWebView(frame: .zero, configuration: config))
     }
@@ -722,8 +907,8 @@ final class BrowserStore: ObservableObject {
     }
 
     private func prepare(_ webView: WKWebView) -> WKWebView {
-        webView.navigationDelegate = webDelegate
-        webView.uiDelegate = webDelegate
+        webView.navigationDelegate = shared.webDelegate
+        webView.uiDelegate = shared.webDelegate
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         return webView
@@ -741,7 +926,7 @@ final class BrowserStore: ObservableObject {
         guard let parent = self.tab(for: opener) else { return nil }
         let tab = Tab(url: nil)
         tab.opener = parent
-        tab.onInPageNavigation = { [weak self] in self?.recordInPageNavigation($0) }
+        tab.onInPageNavigation = { $0.owner?.recordInPageNavigation($0) }
         tab.attach(prepare(WKWebView(frame: opener.bounds, configuration: configuration)))
         if littleWindow(of: parent) != nil {
             present(tab, like: parent)
@@ -753,7 +938,7 @@ final class BrowserStore: ObservableObject {
     }
 
     func toggleBlocker() {
-        objectWillChange.send()
+        shared.objectWillChange.send()
         blocker.isEnabled.toggle()
         applyBlocker()
         selectedTab?.reload()
@@ -763,7 +948,7 @@ final class BrowserStore: ObservableObject {
     /// Liga ou desliga o bloqueador só no site da aba.
     func toggleBlocker(for tab: Tab) {
         guard let host = tab.url?.host else { return }
-        objectWillChange.send()
+        shared.objectWillChange.send()
         blocker.toggleAllowed(host, isPrivate: isPrivate(tab))
         applyBlocker()
         tab.reload()
@@ -823,25 +1008,28 @@ final class BrowserStore: ObservableObject {
     /// são ignorados, então repetir a importação não duplica nada.
     func importLinks(_ links: [URL], into name: String) {
         let index: Int
-        if let existing = spaces.firstIndex(where: { $0.name == name && !$0.isPrivate }) {
+        if let existing = shared.spaces.firstIndex(where: { $0.name == name && !$0.isPrivate }) {
             index = existing
         } else {
             let colors = ProfileColor.allCases
-            let used = Set(spaces.map { $0.color })
-            spaces.append(Space(
+            let used = Set(shared.spaces.map { $0.color })
+            shared.spaces.append(Space(
                 name: name,
-                color: colors.first { !used.contains($0) } ?? colors[spaces.count % colors.count],
-                symbol: Space.symbols[spaces.count % Space.symbols.count]
+                color: colors.first { !used.contains($0) } ?? colors[shared.spaces.count % colors.count],
+                symbol: Space.symbols[shared.spaces.count % Space.symbols.count]
             ))
-            index = spaces.count - 1
+            index = shared.spaces.count - 1
         }
-        let known = Set(spaces[index].tabs.flatMap { [$0.url, $0.homeURL] }.compactMap { $0 })
-        spaces[index].tabs += links.filter { !known.contains($0) }.map { Tab(url: $0) }
-        let id = spaces[index].id
+        let known = Set(shared.spaces[index].tabs.flatMap { [$0.url, $0.homeURL] }.compactMap { $0 })
+        let tabs = links.filter { !known.contains($0) }.map { Tab(url: $0) }
+        tabs.forEach { $0.owner = self }
+        shared.spaces[index].tabs += tabs
+        let id = shared.spaces[index].id
         selectSpace(id)
         commandMode = nil
         // Remove o perfil inicial se ele ainda estiver vazio.
-        spaces.removeAll { $0.tabs.isEmpty && !$0.isPrivate && $0.name == "Pessoal" && $0.id != id }
+        shared.spaces.removeAll { $0.tabs.isEmpty && !$0.isPrivate && $0.name == "Pessoal" && $0.id != id }
+        for window in shared.windows where window.currentSpace == nil { window.selectSpace(id) }
         scheduleSave()
     }
 
@@ -851,9 +1039,9 @@ final class BrowserStore: ObservableObject {
     func clearBrowsingData() {
         guard let space = currentSpace else { return }
         history(for: space)?.clear()
-        closedTabs.removeAll()
+        shared.closedTabs.removeAll()
         if !space.isPrivate, !space.hasOwnLogins {
-            spaces.filter { !$0.isPrivate && !$0.hasOwnLogins }.forEach { eraseOwnData(of: $0) }
+            shared.spaces.filter { !$0.isPrivate && !$0.hasOwnLogins }.forEach { eraseOwnData(of: $0) }
         }
         dataStore(for: space).removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -866,16 +1054,16 @@ final class BrowserStore: ObservableObject {
     /// Com um prazo escolhido nos Ajustes, apaga as páginas vencidas de todos os perfis.
     func expireHistory() {
         guard prefs.historyDays > 0 else { return }
-        spaces.forEach { history(for: $0)?.expire() }
+        shared.spaces.forEach { history(for: $0)?.expire() }
     }
 
     func saveHistory() {
-        histories.values.forEach { $0.saveNow() }
+        shared.histories.values.forEach { $0.saveNow() }
     }
 
     /// Lista de perfis e abas em Markdown, para guardar ou levar a outro navegador.
     func exportMarkdown() -> String {
-        spaces.filter { !$0.isPrivate }.map { space in
+        shared.spaces.filter { !$0.isPrivate }.map { space in
             let lines = space.tabs.compactMap { tab -> String? in
                 guard tab.url != nil else { return nil }
                 return "- \(tab.isPinned ? "📌 " : "")\(tab.markdownLink)"
@@ -885,8 +1073,8 @@ final class BrowserStore: ObservableObject {
     }
 
     func scheduleSave() {
-        saveTask?.cancel()
-        saveTask = Task { [weak self] in
+        shared.saveTask?.cancel()
+        shared.saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled else { return }
             self?.saveSession()
@@ -894,10 +1082,12 @@ final class BrowserStore: ObservableObject {
     }
 
     func saveSession() {
-        saveTask?.cancel()
-        let regular = spaces.filter { !$0.isPrivate }
+        shared.saveTask?.cancel()
+        let regular = shared.spaces.filter { !$0.isPrivate }
         let saved = regular.map { space in
-            SavedSpace(
+            // A escolha que fica é a da principal; em um perfil sem abas nela, a de outra janela.
+            let selected = shared.windows.compactMap { $0.selection[space.id] }.first
+            return SavedSpace(
                 id: space.id,
                 color: space.color,
                 symbol: space.symbol,
@@ -907,7 +1097,7 @@ final class BrowserStore: ObservableObject {
                     SavedTab(url: $0.url?.absoluteString, title: $0.title, isPinned: $0.isPinned,
                              homeURL: $0.homeURL?.absoluteString, icon: $0.favicon?.data)
                 },
-                selectedIndex: space.tabs.firstIndex { $0.id == space.selectedTabID },
+                selectedIndex: space.tabs.firstIndex { $0.id == selected },
                 splits: space.splits.compactMap { pair in
                     guard let left = space.tabs.firstIndex(where: { $0.id == pair.left }),
                           let right = space.tabs.firstIndex(where: { $0.id == pair.right }) else { return nil }
@@ -915,7 +1105,7 @@ final class BrowserStore: ObservableObject {
                 }
             )
         }
-        let index = regular.firstIndex { $0.id == currentSpaceID } ?? 0
+        let index = regular.firstIndex { $0.id == main.currentSpaceID } ?? 0
         Storage.save(SavedSession(spaces: saved, currentIndex: index), to: "session.json")
     }
 }

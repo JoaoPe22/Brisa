@@ -47,6 +47,7 @@ struct Space: Identifiable {
     var hasOwnLogins: Bool
     let isPrivate: Bool
     var tabs: [Tab] = []
+    /// A escolhida na janela que mostra o perfil: cada janela tem a sua.
     var selectedTabID: UUID?
     /// Abas mostradas lado a lado. Uma aba está em no máximo um par.
     var splits: [TabPair] = []

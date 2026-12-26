@@ -83,28 +83,50 @@ struct TabList: View {
     @EnvironmentObject private var store: BrowserStore
     @EnvironmentObject private var prefs: Preferences
     let space: Space
+    @ObservedObject private var drag = TabDrag.shared
+    @State private var scroll = ListScroll()
     @Namespace private var selection
+
+    init(space: Space) { self.space = space }
 
     var body: some View {
         let tabs = space.orderedTabs
         let pinned = tabs.filter { $0.isPinned }
         let others = tabs.filter { !$0.isPinned }
         let selectedID = space.selectedTabID
-        return ScrollView {
+        return VStack(spacing: 0) {
+            if drag.needsPinZone(in: store, isPinnedHidden: pinned.isEmpty || scroll.hasMoved) {
+                PinZone(title: "Solte aqui para fixar")
+                    .frame(height: 44)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                    .transition(.opacity)
+            }
+            list(tabs: tabs, pinned: pinned, others: others, selectedID: selectedID)
+        }
+        .animation(prefs.motion, value: drag.tab?.id)
+    }
+
+    private func list(tabs: [Tab], pinned: [Tab], others: [Tab], selectedID: UUID?) -> some View {
+        ScrollView {
             VStack(spacing: 3) {
                 if !pinned.isEmpty {
-                    if prefs.pinnedGrid {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 6)], spacing: 6) {
-                            ForEach(pinned) { tab in
-                                PinnedTile(tab: tab, isSelected: tab.id == selectedID, namespace: selection)
+                    VStack(spacing: 3) {
+                        if prefs.pinnedGrid {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 6)], spacing: 6) {
+                                ForEach(pinned) { tab in
+                                    PinnedTile(tab: tab, isSelected: tab.id == selectedID, namespace: selection)
+                                }
+                            }
+                        } else {
+                            ForEach(space.rows(pinned)) { group in
+                                TabGroupView(group: group, selectedID: selectedID, namespace: selection)
                             }
                         }
-                    } else {
-                        ForEach(space.rows(pinned)) { group in
-                            TabGroupView(group: group, selectedID: selectedID, namespace: selection)
-                        }
+                        Divider().padding(.vertical, 6)
                     }
-                    Divider().padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .onDrop(of: [TabDrag.type], delegate: SectionDrop(store: store) { _ in true })
                 }
                 newTabButton
                 LazyVStack(spacing: 3) {
@@ -118,9 +140,11 @@ struct TabList: View {
             .padding(.bottom, 8)
             .animation(prefs.motion, value: tabs.map { $0.id })
             .animation(prefs.motion, value: selectedID)
+            .background(ScrollWatcher(scroll: scroll, isHorizontal: false))
         }
         .scrollIndicators(.never)
-        .dropDestination(for: String.self) { items, _ in store.dropTabOutside(items) }
+        .coordinateSpace(name: ListScroll.space)
+        .onDrop(of: [TabDrag.type], delegate: SectionDrop(store: store) { _ in false })
     }
 
     private var newTabButton: some View {
@@ -145,6 +169,8 @@ struct TabList: View {
 struct TopTabBar: View {
     @EnvironmentObject private var store: BrowserStore
     @EnvironmentObject private var prefs: Preferences
+    @ObservedObject private var drag = TabDrag.shared
+    @State private var scroll = ListScroll()
     @Namespace private var selection
 
     var body: some View {
@@ -153,6 +179,9 @@ struct TopTabBar: View {
         let selectedID = store.selectedTab?.id
         HStack(spacing: 8) {
             ProfileButton(showsName: false)
+            if drag.needsPinZone(in: store, isPinnedHidden: scroll.hasMoved || !tabs.contains { $0.isPinned }) {
+                PinZone(title: "Fixar").frame(width: 84, height: 32).transition(.opacity)
+            }
             ScrollViewReader { scroller in
                 ScrollView(.horizontal) {
                     HStack(spacing: 4) {
@@ -172,9 +201,13 @@ struct TopTabBar: View {
                     .padding(.vertical, 4)
                     .animation(prefs.motion, value: tabs.map { $0.id })
                     .animation(prefs.motion, value: selectedID)
+                    .background(ScrollWatcher(scroll: scroll, isHorizontal: true))
+                    .contentShape(Rectangle())
+                    .onDrop(of: [TabDrag.type], delegate: SectionDrop(store: store) { $0.x < pinnedWidth(rows) })
                 }
                 .scrollIndicators(.never)
-                .dropDestination(for: String.self) { items, _ in store.dropTabOutside(items) }
+                .coordinateSpace(name: ListScroll.space)
+                .onDrop(of: [TabDrag.type], delegate: SectionDrop(store: store) { _ in false })
                 .onChange(of: selectedID) { _, newID in
                     // Na tela dividida, a linha tem o id da aba da esquerda.
                     if let newID, let row = rows.first(where: { $0.tabs.contains { $0.id == newID } }) {
@@ -194,6 +227,14 @@ struct TopTabBar: View {
         .padding(.leading, Metrics.windowButtonsWidth)
         .padding(.trailing, 10)
         .frame(height: prefs.titleBarHeight)
+        .animation(prefs.motion, value: drag.tab?.id)
+    }
+
+    /// Até onde vão as fixadas, para o que cai entre duas delas.
+    private func pinnedWidth(_ rows: [TabRowGroup]) -> CGFloat {
+        rows.prefix(while: { $0.tabs[0].isPinned }).reduce(CGFloat(0)) { width, row in
+            width + (row.tabs.count == 1 ? 36 : 280) + 4
+        }
     }
 
     @ViewBuilder
