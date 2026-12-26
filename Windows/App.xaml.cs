@@ -33,6 +33,8 @@ public partial class App : Application
         AddressParser.Check();
         FilterList.Check();
         Crx.Check();
+        Storage.Check();
+        Storage.LockOldFiles();
         var prefs = Preferences.Load();
         ApplyTheme(prefs);
         AddressParser.Engine = prefs.SearchEngine;

@@ -540,8 +540,9 @@ public partial class MainWindow : Window
     }
 
     /// Fecha esta janela sem perguntas. As outras continuam abertas; sem outra, o Brisa fecha.
-    void CloseNow()
+    async void CloseNow()
     {
+        if (canClose) return;
         canClose = true;
         if (Others.FirstOrDefault() is { } other)
         {
@@ -549,6 +550,7 @@ public partial class MainWindow : Window
             if (Application.Current.MainWindow == this) Application.Current.MainWindow = other;
             store.Leave();
         }
+        else await HideAndForget(store);
         Close();
     }
 
@@ -600,14 +602,24 @@ public partial class MainWindow : Window
     }
 
     /// Fecha sem perguntas: a pessoa já aceitou instalar a versão nova.
-    static void Quit()
+    static async void Quit()
     {
-        foreach (var window in Application.Current.Windows.OfType<MainWindow>())
+        var windows = Application.Current.Windows.OfType<MainWindow>().ToList();
+        foreach (var window in windows)
         {
             window.canClose = true;
             window.SaveBounds();
         }
+        if (windows.FirstOrDefault() is { } any) await HideAndForget(any.store);
         Application.Current.Shutdown();
+    }
+
+    /// As janelas somem na hora, e o motor apaga as anotações dele antes de fechar.
+    static async Task HideAndForget(BrowserStore store)
+    {
+        store.SaveAll();
+        foreach (var window in Application.Current.Windows.OfType<Window>().ToList()) window.Hide();
+        await store.ForgetVisits();
     }
 
     /// Só a principal guarda o lugar dela.

@@ -20,6 +20,7 @@ public class Preferences : INotifyPropertyChanged
     SearchEngine searchEngine;
     bool animations = true, floatingPage = true, showsToolbar = true, tintWindow = true, pinnedGrid = true;
     bool linksInLittleWindow = true, tabsVisible = true, blockerEnabled = true;
+    bool savesForms;
     int suspendMinutes = 10, historyDays = 365;
 
     public TabLayout TabLayout { get => tabLayout; set => Set(ref tabLayout, value); }
@@ -43,6 +44,8 @@ public class Preferences : INotifyPropertyChanged
     /// Dias que uma página fica no histórico depois da última visita. 0 = sem prazo.
     public int HistoryDays { get => historyDays; set => Set(ref historyDays, value); }
 
+    /// O motor guarda nomes, e-mails e endereços digitados em um arquivo sem criptografia: só com a pessoa pedindo.
+    public bool SavesForms { get => savesForms; set => Set(ref savesForms, value); }
     /// Sites em que a pessoa desligou o bloqueador.
     public HashSet<string> BlockerAllowedHosts { get; set; } = [];
     public bool ChecksUpdates { get; set; } = true;

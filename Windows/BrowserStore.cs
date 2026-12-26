@@ -34,6 +34,8 @@ class SharedState
     /// Um ambiente só: todas as abas dividem o mesmo processo principal do motor.
     /// Volta a ser null se o motor cair ou faltar, para a próxima aba criar outro.
     public Task<CoreWebView2Environment>? Environment { get; set; }
+    /// Perfis do motor já limpos do que ele guarda sem criptografia, desde que o Brisa abriu.
+    public Dictionary<string, Task> Cleaned { get; } = [];
     public List<(string Url, string Title, Space Space)> ClosedTabs { get; } = [];
     public Dictionary<string, History> Histories { get; } = [];
     public List<Little> Littles { get; } = [];
@@ -1011,8 +1013,36 @@ class BrowserStore
                 : CoreWebView2MemoryUsageTargetLevel.Low;
     }
 
-    public Task<CoreWebView2Environment> Engine => shared.Environment ??=CoreWebView2Environment.CreateAsync(
-        null, Storage.EngineFolder, new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true });
+    public Task<CoreWebView2Environment> Engine => shared.Environment ??= OpenEngine();
+
+    static Task<CoreWebView2Environment> OpenEngine()
+    {
+        ForgetCrashes();
+        return CoreWebView2Environment.CreateAsync(null, Storage.EngineFolder, new CoreWebView2EnvironmentOptions
+        {
+            AreBrowserExtensionsEnabled = true,
+            // O retrato de uma queda leva pedaços da memória da página, como senhas digitadas: não vai para a Microsoft.
+            IsCustomCrashReportingEnabled = true,
+        });
+    }
+
+    /// Os retratos de quedas anteriores também não ficam no disco.
+    static void ForgetCrashes()
+    {
+        var folder = Path.Combine(Storage.EngineFolder, "EBWebView", "Crashpad", "reports");
+        if (!Directory.Exists(folder)) return;
+        foreach (var file in Directory.GetFiles(folder, "*.dmp"))
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Ainda em uso: sai na próxima vez.
+            }
+        }
+    }
 
     /// Liga uma WebView2 ao motor, com os cookies e o tema do perfil.
     public async Task CreateEngine(WebView2 view, Space space)
@@ -1023,7 +1053,71 @@ class BrowserStore
         if (ProfileName(space) is { } name) options.ProfileName = name;
         options.IsInPrivateModeEnabled = space.IsPrivate;
         await view.EnsureCoreWebView2Async(env, options);
-        view.CoreWebView2.Profile.PreferredColorScheme = ColorScheme;
+        var profile = view.CoreWebView2.Profile;
+        profile.PreferredColorScheme = ColorScheme;
+        view.CoreWebView2.Settings.AreHostObjectsAllowed = false;
+        profile.IsPasswordAutosaveEnabled = false;
+        profile.IsGeneralAutofillEnabled = Prefs.SavesForms && !space.IsPrivate;
+        if (space.IsPrivate) return;
+        // Antes da primeira página: apagar depois levaria junto o voltar e avançar das abas abertas.
+        if (!shared.Cleaned.TryGetValue(profile.ProfileName, out var cleaning))
+            shared.Cleaned[profile.ProfileName] = cleaning = ForgetRecords(profile);
+        await cleaning;
+    }
+
+    /// Além do histórico do Brisa, que é cifrado, o motor mantém listas próprias de páginas e downloads, e os
+    /// dados de formulários, em arquivos que qualquer programa lê.
+    async Task ForgetRecords(CoreWebView2Profile profile)
+    {
+        var kinds = CoreWebView2BrowsingDataKinds.BrowsingHistory | CoreWebView2BrowsingDataKinds.DownloadHistory;
+        if (!Prefs.SavesForms) kinds |= CoreWebView2BrowsingDataKinds.GeneralAutofill;
+        try
+        {
+            await profile.ClearBrowsingDataAsync(kinds);
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException)
+        {
+            // O motor fechou no meio: a próxima abertura limpa.
+        }
+    }
+
+    /// O Brisa está fechando: o que o motor anotou agora não espera a próxima abertura. Sem resposta, fecha assim mesmo.
+    public async Task ForgetVisits()
+    {
+        try
+        {
+            await Task.WhenAny(Task.WhenAll(LiveProfiles.Select(ForgetRecords)), Task.Delay(TimeSpan.FromSeconds(2)));
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException)
+        {
+            // Sem motor, não há o que limpar.
+        }
+    }
+
+    /// Liga ou desliga o preenchimento de formulários. Desligar apaga o que já estava guardado.
+    public void SetSavesForms(bool isOn)
+    {
+        Prefs.SavesForms = isOn;
+        // Os perfis fechados agora são limpos ao abrir.
+        shared.Cleaned.Clear();
+        foreach (var profile in LiveProfiles)
+        {
+            profile.IsGeneralAutofillEnabled = isOn;
+            shared.Cleaned[profile.ProfileName] = isOn ? Task.CompletedTask : ForgetForms(profile);
+        }
+    }
+
+    /// Só os formulários: com páginas abertas, apagar as visitas levaria o voltar e avançar delas.
+    static async Task ForgetForms(CoreWebView2Profile profile)
+    {
+        try
+        {
+            await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.GeneralAutofill);
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException)
+        {
+            // O perfil fechou no meio: a próxima abertura limpa.
+        }
     }
 
     async Task<CoreWebView2?> Wake(Tab tab, Space space)

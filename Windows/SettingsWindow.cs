@@ -231,6 +231,9 @@ class SettingsWindow : Window
             "Vale para todos os perfis. Ao escolher um prazo, as páginas mais antigas são apagadas na hora.",
             Picker("Guardar histórico", prefs.HistoryDays, value => prefs.HistoryDays = value,
                 ("Sem prazo", 0), ("Por 1 ano", 365), ("Por 3 meses", 90), ("Por 1 mês", 30)));
+        Section(panel, null,
+            "Desligado, nada do que você digita nos sites é guardado. Ligado, o WebView2 sugere nomes, e-mails e endereços já usados, e os guarda neste PC sem criptografia. Desligar apaga os que já estavam guardados. Senhas nunca são salvas.",
+            Toggle("Guardar dados de formulários", prefs.SavesForms, store.SetSavesForms));
         Section(panel, null, null,
             Action($"Histórico, cookies, cache e formulários do perfil “{store.CurrentSpace.Name}”", "Limpar…", main.Commands.ClearData));
         Section(panel, "Dados enviados à Microsoft",

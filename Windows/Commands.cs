@@ -125,8 +125,8 @@ class Commands
             new("Página", "Buscar próximo", "F3 | Ctrl+G", () => Find(backwards: false)) { CanRun = HasTab },
             new("Página", "Buscar anterior", "Shift+F3 | Ctrl+Shift+G", () => Find(backwards: true)) { CanRun = HasTab },
             new("Página", "Ir para a seleção", "Ctrl+Alt+J", GoToSelection) { CanRun = HasPage },
-            new("Página", "Copiar endereço", "Ctrl+Shift+C", () => Copy(Tab!.Url)) { CanRun = HasTab },
-            new("Página", "Copiar endereço como Markdown", "Ctrl+Alt+Shift+C", () => Copy(Tab!.MarkdownLink)) { CanRun = HasTab },
+            new("Página", "Copiar endereço", "Ctrl+Shift+C", () => Copy(Tab!.Url, store.IsPrivate(Tab))) { CanRun = HasTab },
+            new("Página", "Copiar endereço como Markdown", "Ctrl+Alt+Shift+C", () => Copy(Tab!.MarkdownLink, store.IsPrivate(Tab))) { CanRun = HasTab },
             new("Página", "Copiar endereço como citação", "Ctrl+Alt+Shift+Q", CopyQuote) { CanRun = HasPage },
             new("Página", "Copiar imagem da página", "Ctrl+Shift+2", CopySnapshot) { CanRun = HasPage },
             new("Página", "Salvar página como…", "Ctrl+Shift+S", () => _ = Page?.ShowSaveAsUIAsync()) { CanRun = HasPage },
@@ -277,7 +277,7 @@ class Commands
         if (Tab is not { } tab) return;
         var result = await Script("getSelection().toString()");
         var lines = (JsonSerializer.Deserialize<string>(result ?? "\"\"") ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => $"> {l.TrimEnd()}\n").ToList();
-        Copy(string.Concat(lines) + (lines.Count == 0 ? "" : "\n") + tab.MarkdownLink);
+        Copy(string.Concat(lines) + (lines.Count == 0 ? "" : "\n") + tab.MarkdownLink, store.IsPrivate(tab));
     }
 
     async Task<string?> Script(string code)
@@ -309,12 +309,17 @@ class Commands
         }
     }
 
-    public static void Copy(string? text)
+    /// O que vem de uma aba anônima não entra no histórico da área de transferência (Win+V) nem vai para outros PCs.
+    public static void Copy(string? text, bool isPrivate = false)
     {
         if (string.IsNullOrEmpty(text)) return;
         try
         {
-            Clipboard.SetText(text);
+            var data = new DataObject(DataFormats.UnicodeText, text);
+            if (isPrivate)
+                foreach (var name in new[] { "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+                    data.SetData(name, new MemoryStream(BitConverter.GetBytes(0)));
+            Clipboard.SetDataObject(data, copy: true);
         }
         catch (COMException e)
         {
