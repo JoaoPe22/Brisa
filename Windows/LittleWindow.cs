@@ -17,6 +17,7 @@ class LittleWindow : Window
     readonly Grid page = new();
     readonly StackPanel moveButtons = new() { Orientation = Orientation.Horizontal, Margin = new(6, 0, 0, 0) };
     readonly FullScreen fullScreen;
+    readonly WindowButtons buttons = new();
     CommandBar? commandBar;
 
     public Little Little { get; }
@@ -40,7 +41,9 @@ class LittleWindow : Window
         // A janela precisa receber o teclado mesmo sem página, para o Esc e os atalhos.
         page.Focusable = true;
         page.FocusVisualStyle = null;
-        Content = new DockPanel { Children = { header, page } };
+        Content = new Grid { Children = { new DockPanel { Children = { header, page } }, buttons } };
+        _ = new WindowFrame(this, buttons);
+        MakeRoom();
 
         Tab.PropertyChanged += OnTabChanged;
         PreviewKeyDown += main.Commands.OnKey;
@@ -116,9 +119,21 @@ class LittleWindow : Window
     {
         header.Visibility = isOn ? Visibility.Collapsed : Visibility.Visible;
         fullScreen.Set(isOn);
+        MakeRoom();
     }
 
-    public void ToggleFullScreen() => fullScreen.Set(!fullScreen.IsOn);
+    public void ToggleFullScreen()
+    {
+        fullScreen.Set(!fullScreen.IsOn);
+        MakeRoom();
+    }
+
+    /// Os botões da janela ficam na linha do endereço, menos na tela cheia.
+    void MakeRoom()
+    {
+        buttons.Visibility = fullScreen.IsOn ? Visibility.Collapsed : Visibility.Visible;
+        header.EndRoom = fullScreen.IsOn ? 0 : WindowButtons.TotalWidth;
+    }
 
     public void FocusFind() => header.FocusFind();
 

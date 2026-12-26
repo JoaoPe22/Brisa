@@ -24,8 +24,11 @@ static class Native
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint kind);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Pixel point, uint fallback);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint fallback);
     [DllImport("user32.dll")] static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
-    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int index);
+    [DllImport("user32.dll")] static extern int SetWindowLongW(IntPtr window, int index, int value);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
     [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
@@ -146,22 +149,59 @@ static class Native
     {
         const uint nearest = 2;
         GetCursorPos(out var pixel);
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        GetMonitorInfoW(MonitorFromPoint(pixel, nearest), ref info);
-        var scale = PresentationSource.FromVisual(element)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
-        var mouse = scale.Transform(new Point(pixel.X, pixel.Y));
-        var area = new Rect(scale.Transform(new Point(info.WorkLeft, info.WorkTop)), scale.Transform(new Point(info.WorkRight, info.WorkBottom)));
+        var mouse = ScaleOf(element).Transform(new Point(pixel.X, pixel.Y));
+        var area = WorkArea(MonitorFromPoint(pixel, nearest), element);
         var (width, height) = (Math.Min(size.Width, area.Width), Math.Min(size.Height, area.Height));
         return new(Math.Clamp(mouse.X - 120, area.Left, area.Right - width), Math.Clamp(mouse.Y - 16, area.Top, area.Bottom - height), width, height);
     }
 
-    /// Barra de título na cor da janela. O Windows 10 ignora o pedido.
-    public static void SetTitleBarColor(Window window, Color color)
+    /// O monitor da janela, sem a barra de tarefas. Minimizada, vale o monitor em que ela estava.
+    public static Rect WorkArea(Window window)
     {
-        const int captionColor = 35;
-        var value = color.R | color.G << 8 | color.B << 16;
-        if (new WindowInteropHelper(window).Handle is var handle && handle != IntPtr.Zero)
-            DwmSetWindowAttribute(handle, captionColor, ref value, sizeof(int));
+        const uint nearest = 2;
+        return WorkArea(MonitorFromWindow(new WindowInteropHelper(window).Handle, nearest), window);
+    }
+
+    static Rect WorkArea(IntPtr monitor, Visual element)
+    {
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        GetMonitorInfoW(monitor, ref info);
+        var scale = ScaleOf(element);
+        return new(scale.Transform(new Point(info.WorkLeft, info.WorkTop)), scale.Transform(new Point(info.WorkRight, info.WorkBottom)));
+    }
+
+    static Matrix ScaleOf(Visual element) => PresentationSource.FromVisual(element)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+
+    /// A janela só mostra: não recebe o mouse nem o teclado, e não entra no Alt+Tab.
+    public static void LetMouseThrough(Window window)
+    {
+        const int transparent = 0x20;
+        AddStyle(window, transparent);
+        KeepInactive(window);
+    }
+
+    /// A janela recebe o mouse, mas não tira o teclado de onde ele está nem entra no Alt+Tab.
+    public static void KeepInactive(Window window)
+    {
+        const int toolWindow = 0x80, noActivate = 0x8000000;
+        AddStyle(window, toolWindow | noActivate);
+    }
+
+    static void AddStyle(Window window, int style)
+    {
+        const int extendedStyle = -20;
+        var handle = new WindowInteropHelper(window).Handle;
+        SetWindowLongW(handle, extendedStyle, GetWindowLongW(handle, extendedStyle) | style);
+    }
+
+    /// Leva a janela para o mouse, que fica a esta distância do canto dela.
+    public static void MoveToCursor(Window window, Vector grab)
+    {
+        const uint noSize = 0x1, noOrder = 0x4, noActivate = 0x10;
+        if (!GetCursorPos(out var pixel)) return;
+        var scale = VisualTreeHelper.GetDpi(window);
+        SetWindowPos(new WindowInteropHelper(window).Handle, IntPtr.Zero, (int)(pixel.X - grab.X * scale.DpiScaleX),
+            (int)(pixel.Y - grab.Y * scale.DpiScaleY), 0, 0, noSize | noOrder | noActivate);
     }
 
     /// Volta a janela ao lugar salvo, se ele ainda estiver em algum monitor.

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:Brisa"
         Title="Brisa" Width="1280" Height="820" MinWidth="640" MinHeight="420"
-        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13" UseLayoutRounding="True"
         Closing="OnClosing">
     <Grid x:Name="Root" Focusable="True" FocusVisualStyle="{x:Null}">
         <Grid.ColumnDefinitions>
@@ -18,6 +18,10 @@
         <!-- As abas ficam em um destes lugares, conforme os Ajustes; no modo foco, em Peek. -->
         <ContentControl x:Name="TopSlot" Grid.ColumnSpan="2" Focusable="False"/>
         <ContentControl x:Name="SideSlot" Grid.Row="1" Focusable="False"/>
+        <Thumb x:Name="SideGrip" Grid.Row="1" Width="6" HorizontalAlignment="Right" Style="{StaticResource SideGrip}" Visibility="Collapsed"
+               ToolTip="Arraste para mudar a largura; dois cliques voltam ao normal" ToolTipService.InitialShowDelay="1200"
+               AutomationProperties.Name="Largura da barra lateral"
+               DragStarted="OnGripStarted" DragDelta="OnGripMoved" DragCompleted="OnGripReleased" MouseDoubleClick="OnGripReset"/>
         <Popup x:Name="Peek" AllowsTransparency="True" StaysOpen="True" Placement="Relative" PlacementTarget="{Binding ElementName=Root}">
             <Border x:Name="PeekFrame" Margin="0,0,16,16" CornerRadius="12" BorderThickness="1"
                     BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
@@ -57,5 +61,8 @@
                 <Button Content="Nova aba  Ctrl+T" HorizontalAlignment="Center" Margin="0,16,0,0" Click="OnNewTab"/>
             </StackPanel>
         </Grid>
+
+        <!-- Na mesma linha do endereço, ou das abas quando elas ficam no topo. -->
+        <local:WindowButtons x:Name="Buttons" Grid.RowSpan="2" Grid.ColumnSpan="2"/>
     </Grid>
 </Window>

@@ -14,6 +14,7 @@ public enum SearchEngine { Google, DuckDuckGo }
 public class Preferences : INotifyPropertyChanged
 {
     const string FileName = "ajustes.json";
+    public const double DefaultSidebarWidth = 244, MinSidebarWidth = 200, MaxSidebarWidth = 480;
 
     TabLayout tabLayout;
     Theme theme;
@@ -22,6 +23,7 @@ public class Preferences : INotifyPropertyChanged
     bool linksInLittleWindow = true, tabsVisible = true, blockerEnabled = true;
     bool savesForms;
     int suspendMinutes = 10, historyDays = 365;
+    double sidebarWidth = DefaultSidebarWidth;
 
     public TabLayout TabLayout { get => tabLayout; set => Set(ref tabLayout, value); }
     public Theme Theme { get => theme; set => Set(ref theme, value); }
@@ -46,6 +48,13 @@ public class Preferences : INotifyPropertyChanged
 
     /// O motor guarda nomes, e-mails e endereços digitados em um arquivo sem criptografia: só com a pessoa pedindo.
     public bool SavesForms { get => savesForms; set => Set(ref savesForms, value); }
+    /// Largura da barra lateral, que a pessoa muda arrastando a borda.
+    public double SidebarWidth
+    {
+        get => sidebarWidth;
+        set => Set(ref sidebarWidth, double.IsFinite(value) ? Math.Clamp(value, MinSidebarWidth, MaxSidebarWidth) : DefaultSidebarWidth);
+    }
+
     /// Sites em que a pessoa desligou o bloqueador.
     public HashSet<string> BlockerAllowedHosts { get; set; } = [];
     public bool ChecksUpdates { get; set; } = true;

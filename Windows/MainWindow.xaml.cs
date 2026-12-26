@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -35,6 +37,9 @@ public partial class MainWindow : Window
     bool canClose;
     double swipe;
     DateTime lastSwipe;
+    /// Distância entre o mouse e a borda da barra lateral, e a largura em que ela está sendo solta.
+    double gripOffset;
+    double? grippedWidth;
 
     internal Commands Commands { get; }
 
@@ -47,6 +52,7 @@ public partial class MainWindow : Window
         updater = origin?.updater ?? new();
         Commands = new(store, this);
         fullScreen = new(this);
+        _ = new WindowFrame(this, Buttons);
         sidebar = new(store, this);
         topTabs = new(store, this);
         LeftHeader.Setup(store, () => EditAddress(LeftHeader.DataContext as Tab), OpenSettings,
@@ -83,6 +89,8 @@ public partial class MainWindow : Window
         Application.Current.Deactivated += OnAppDeactivated;
         Application.Current.SessionEnding += OnSessionEnding;
 
+        sidebar.Width = prefs.SidebarWidth;
+        Root.SizeChanged += (_, _) => FitSidebar();
         // O lugar das outras janelas é escolhido por quem as abre.
         if (origin is null) RestorePlace();
         PlaceTabs();
@@ -229,7 +237,9 @@ public partial class MainWindow : Window
             GapColumn.Width = RightColumn.Width = new(0);
         }
         // Nenhuma das páginas some ao arrastar o meio.
-        LeftColumn.MinWidth = RightColumn.MinWidth = isSplit ? 160 : 0;
+        LeftColumn.MinWidth = isSplit ? 160 : 0;
+        // A da direita divide a linha com os botões da janela.
+        RightColumn.MinWidth = isSplit ? 240 : 0;
         Splitter.Visibility = isSplit ? Visibility.Visible : Visibility.Collapsed;
 
         var isAlone = fullScreenTab != null;
@@ -240,7 +250,19 @@ public partial class MainWindow : Window
         var margin = prefs.FloatingPage && !isAlone ? Gap : 0;
         var hasTop = prefs is { TabsVisible: true, TabLayout: TabLayout.Top };
         var hasSide = prefs is { TabsVisible: true, TabLayout: TabLayout.Sidebar };
-        Pages.Margin = new(hasSide ? 0 : margin, hasTop || prefs.ShowsToolbar ? 0 : margin, margin, margin);
+        // Os botões da janela ficam na linha das abas do topo ou na do endereço; sem as duas, ganham uma só deles.
+        const double strip = 32;
+        var showsButtons = !fullScreen.IsOn;
+        var hasStrip = showsButtons && !hasTop && !prefs.ShowsToolbar;
+        Buttons.Visibility = showsButtons ? Visibility.Visible : Visibility.Collapsed;
+        Buttons.Height = hasStrip ? strip : WindowFrame.Height;
+        topTabs.EndRoom = showsButtons ? WindowButtons.TotalWidth : 0;
+        var room = showsButtons && !hasTop ? WindowButtons.TotalWidth - Gap + 4 : 0;
+        LeftHeader.EndRoom = isSplit ? 0 : room;
+        RightHeader.EndRoom = room;
+        SideGrip.Visibility = hasSide && !isAlone ? Visibility.Visible : Visibility.Collapsed;
+
+        Pages.Margin = new(hasSide ? 0 : margin, hasStrip ? strip : hasTop || prefs.ShowsToolbar ? 0 : margin, margin, margin);
         LeftHeader.Margin = RightHeader.Margin = prefs.FloatingPage ? default : new(Gap, 0, Gap, 0);
 
         FocusFrame.Visibility = isSplit ? Visibility.Visible : Visibility.Collapsed;
@@ -293,6 +315,46 @@ public partial class MainWindow : Window
         peekTimer.IsEnabled = !prefs.TabsVisible && IsActive;
     }
 
+    /// A janela pode ser pequena demais para a largura escolhida: a página nunca some.
+    double SidebarWidthFor(double width) => Math.Clamp(width, Preferences.MinSidebarWidth,
+        Math.Max(Preferences.MinSidebarWidth, Math.Min(Preferences.MaxSidebarWidth, Root.ActualWidth - 400)));
+
+    void FitSidebar(bool animates = false)
+    {
+        if (grippedWidth != null || Root.ActualWidth == 0) return;
+        var width = SidebarWidthFor(prefs.SidebarWidth);
+        if (animates && prefs.Animates)
+            sidebar.BeginAnimation(WidthProperty, new DoubleAnimation(sidebar.ActualWidth, width, TimeSpan.FromMilliseconds(200))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
+            });
+        sidebar.Width = width;
+    }
+
+    void OnGripStarted(object sender, DragStartedEventArgs e) => gripOffset = sidebar.ActualWidth - Mouse.GetPosition(Root).X;
+
+    void OnGripMoved(object sender, DragDeltaEventArgs e)
+    {
+        grippedWidth = SidebarWidthFor(Mouse.GetPosition(Root).X + gripOffset);
+        sidebar.BeginAnimation(WidthProperty, null);
+        sidebar.Width = grippedWidth.Value;
+    }
+
+    /// Só no fim: cada mudança nos ajustes é gravada no disco.
+    void OnGripReleased(object sender, DragCompletedEventArgs e)
+    {
+        if (grippedWidth is not { } width) return;
+        grippedWidth = null;
+        prefs.SidebarWidth = width;
+    }
+
+    void OnGripReset(object sender, MouseButtonEventArgs e)
+    {
+        grippedWidth = null;
+        prefs.SidebarWidth = Preferences.DefaultSidebarWidth;
+    }
+
     /// Modo foco: encostar o mouse na borda revela as abas; tirá-lo de cima delas as esconde.
     void UpdatePeek()
     {
@@ -303,8 +365,10 @@ public partial class MainWindow : Window
         {
             var isInside = mouse.X >= -1 && mouse.Y >= -1 && mouse.X <= Root.ActualWidth && mouse.Y <= Root.ActualHeight;
             if (!isInside || (isSidebar ? mouse.X : mouse.Y) > 7) return;
+            // Em cima, a ponta direita é dos botões da janela.
+            if (!isSidebar && mouse.X > Root.ActualWidth - WindowButtons.TotalWidth) return;
             PeekFrame.Background = WindowBrush(store.CurrentSpace);
-            PeekFrame.Width = isSidebar ? SidebarView.SidebarWidth : Root.ActualWidth - 16;
+            PeekFrame.Width = isSidebar ? sidebar.Width : Root.ActualWidth - WindowButtons.TotalWidth - 8;
             PeekFrame.Height = isSidebar ? Root.ActualHeight - 16 : topTabs.Height;
             Peek.PopupAnimation = prefs.Animates ? System.Windows.Controls.Primitives.PopupAnimation.Slide : System.Windows.Controls.Primitives.PopupAnimation.None;
             Peek.IsOpen = true;
@@ -338,6 +402,9 @@ public partial class MainWindow : Window
         {
             case nameof(Preferences.TabLayout) or nameof(Preferences.TabsVisible):
                 PlaceTabs();
+                break;
+            case nameof(Preferences.SidebarWidth):
+                FitSidebar(animates: true);
                 break;
             case nameof(Preferences.Theme):
                 App.ApplyTheme(prefs);
@@ -375,15 +442,15 @@ public partial class MainWindow : Window
         return space.IsPrivate ? (Mix(0.6f), Mix(0.45f)) : (Mix(0.30f), Mix(0.14f));
     }
 
-    void PaintWindow()
-    {
-        Background = WindowBrush(store.CurrentSpace);
-        Native.SetTitleBarColor(this, WindowColors(store.CurrentSpace).Start);
-    }
+    void PaintWindow() => Background = WindowBrush(store.CurrentSpace);
 
     // MARK: Tela cheia
 
-    internal void ToggleFullScreen() => fullScreen.Set(!fullScreen.IsOn);
+    internal void ToggleFullScreen()
+    {
+        fullScreen.Set(!fullScreen.IsOn);
+        ShowSelection();
+    }
 
     /// Estava em tela cheia antes de a página pedir?
     bool wasFullScreen;

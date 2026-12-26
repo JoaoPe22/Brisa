@@ -128,9 +128,11 @@ class WebDelegate
         if (tab.Url == url && !tab.IsLoading) tab.Owner!.Record(url, tab);
     }
 
+    /// O do motor aparece logo, se a aba não tem nenhum; o nítido chega em seguida.
     static async Task ReadIcon(Tab tab, CoreWebView2 core)
     {
         var host = tab.Host;
+        var turn = ++tab.IconTurn;
         try
         {
             using var stream = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
@@ -139,7 +141,13 @@ class WebDelegate
             if (copy.Length == 0 || tab.Host != host) return;
             var data = copy.ToArray();
             // Alguns ícones são enormes; na sessão basta uma versão pequena.
-            tab.Icon = data.Length > 8_000 && Images.Decode(data, 32) is { } small ? Images.Png(small) : data;
+            var quick = data.Length > 8_000 && Images.Decode(data, 32) is { } small ? Images.Png(small) : data;
+            tab.Icon ??= quick;
+            // O motor avisa várias vezes enquanto a página abre: só a última procura.
+            await Task.Delay(300);
+            if (tab.IconTurn != turn || tab.Host != host) return;
+            var sharp = await SiteIcon.Read(core);
+            if (tab.IconTurn == turn && tab.Host == host) tab.Icon = sharp ?? quick;
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException or ObjectDisposedException)
         {

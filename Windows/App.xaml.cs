@@ -34,6 +34,7 @@ public partial class App : Application
         FilterList.Check();
         Crx.Check();
         Storage.Check();
+        TabBoard.Check();
         Storage.LockOldFiles();
         var prefs = Preferences.Load();
         ApplyTheme(prefs);

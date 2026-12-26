@@ -1,7 +1,7 @@
 <UserControl x:Class="Brisa.TabView" x:ClassModifier="internal"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             Focusable="False" AllowDrop="True" Background="Transparent"
+             Focusable="False" Background="Transparent"
              ToolTip="{Binding Title}" AutomationProperties.Name="{Binding Title}">
     <Grid x:Name="Root">
         <Border x:Name="Tile" CornerRadius="8" Visibility="Collapsed" Background="{DynamicResource SubtleFillColorTertiaryBrush}"/>
@@ -66,7 +66,5 @@
                        HorizontalAlignment="Right" VerticalAlignment="Center"
                        Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
         </Border>
-        <Border x:Name="DropLine" CornerRadius="1" IsHitTestVisible="False" Visibility="Collapsed"
-                Background="{DynamicResource AccentFillColorDefaultBrush}"/>
     </Grid>
 </UserControl>

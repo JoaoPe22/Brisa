@@ -51,7 +51,7 @@ public class Tab : INotifyPropertyChanged
         set
         {
             icon = value;
-            iconImage = Images.Decode(value, 32);
+            iconImage = Images.Decode(value);
             Notify(nameof(IconImage));
         }
     }
@@ -93,6 +93,8 @@ public class Tab : INotifyPropertyChanged
     [JsonIgnore] public (DateTime Time, string Keys) LastClick { get; set; } = (default, "");
     /// Último texto buscado nesta página; outro texto começa uma busca nova.
     [JsonIgnore] public string? FoundText { get; set; }
+    /// Conta as leituras do ícone: uma nova dispensa a que ainda está em andamento.
+    [JsonIgnore] public int IconTurn { get; set; }
     /// Já há um pedido de abrir outro app na tela.
     [JsonIgnore] public bool IsAskingForApp { get; set; }
     /// Sites que a pessoa proibiu de pedir de novo, enquanto a aba existir.
@@ -118,8 +120,8 @@ public class Tab : INotifyPropertyChanged
 
 static class Images
 {
-    /// Abre a imagem já no tamanho pedido; null se não for uma imagem.
-    public static BitmapSource? Decode(byte[]? data, int width)
+    /// Abre a imagem já no tamanho pedido, ou no dela mesma; null se não for uma imagem.
+    public static BitmapSource? Decode(byte[]? data, int width = 0)
     {
         if (data is not { Length: > 0 }) return null;
         try

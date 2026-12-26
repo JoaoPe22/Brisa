@@ -52,11 +52,80 @@
             <Setter Property="Padding" Value="0"/>
         </Style>
 
+        <!-- Minimizar, maximizar e fechar. "hot" marca o de maximizar, em que o Windows fica com o mouse. -->
+        <Style x:Key="WindowButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <Border x:Name="Hover" Background="{DynamicResource SubtleFillColorSecondaryBrush}" Opacity="0"/>
+                            <TextBlock Text="{TemplateBinding Content}" FontFamily="{StaticResource Icons}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Hover" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <Trigger Property="Tag" Value="hot">
+                                <Setter TargetName="Hover" Property="Opacity" Value="1"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                    <Condition Property="Tag" Value="close"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Hover" Property="Background" Value="#C42B1C"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Borda da barra lateral: a linha aparece com o mouse em cima. -->
+        <Style x:Key="SideGrip" TargetType="Thumb">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="SizeWE"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="Transparent">
+                            <Border x:Name="Line" Width="2" Margin="0,12" CornerRadius="1" Opacity="0" HorizontalAlignment="Center"
+                                    Background="{DynamicResource AccentFillColorDefaultBrush}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="False"/>
+                                    <Condition Property="IsDragging" Value="False"/>
+                                </MultiTrigger.Conditions>
+                                <MultiTrigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard><DoubleAnimation Storyboard.TargetName="Line" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/></Storyboard>
+                                    </BeginStoryboard>
+                                </MultiTrigger.EnterActions>
+                                <MultiTrigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard><DoubleAnimation Storyboard.TargetName="Line" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/></Storyboard>
+                                    </BeginStoryboard>
+                                </MultiTrigger.ExitActions>
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Ícone do site, ou a inicial do endereço enquanto não há ícone. -->
         <DataTemplate x:Key="TabIcon">
-            <Viewbox>
-                <Grid Width="16" Height="16">
-                    <Border CornerRadius="4" Background="{DynamicResource ControlFillColorSecondaryBrush}">
+            <!-- A imagem fica fora do Viewbox, que a reduziria fora dos pixels da tela e a deixaria borrada. -->
+            <Grid UseLayoutRounding="True" SnapsToDevicePixels="True">
+                <Viewbox>
+                    <Border Width="16" Height="16" CornerRadius="4" Background="{DynamicResource ControlFillColorSecondaryBrush}">
                         <Border.Style>
                             <Style TargetType="Border">
                                 <Setter Property="Visibility" Value="Collapsed"/>
@@ -71,9 +140,9 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
                     </Border>
-                    <Image Source="{Binding IconImage}" RenderOptions.BitmapScalingMode="HighQuality"/>
-                </Grid>
-            </Viewbox>
+                </Viewbox>
+                <Image Source="{Binding IconImage}" RenderOptions.BitmapScalingMode="HighQuality"/>
+            </Grid>
         </DataTemplate>
     </Application.Resources>
 </Application>

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace Brisa;
 
@@ -14,23 +15,38 @@ partial class TabView : UserControl
     public static Tab? Dragged { get; private set; }
     /// Um arrasto começou ou terminou.
     public static event Action? DragChanged;
+    /// De onde saiu a aba arrastada. Precisa continuar na janela até o fim: sem ela, o arrasto para.
+    public static TabView? Source { get; private set; }
+    /// Ponto da aba em que o mouse a pegou.
+    public static Vector Grab { get; private set; }
+    /// Conta o tempo do clique parado. É um só: não há duas abas apertadas ao mesmo tempo.
+    static readonly DispatcherTimer holdTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    static TabView? held;
 
     readonly BrowserStore store;
     readonly Tab tab;
-    /// Abas lado a lado (no topo ou fixadas em grade) reordenam pela esquerda; em lista, por cima.
-    readonly bool isHorizontal;
+    readonly bool isTile, isTop;
     Point? pressed;
+    /// O clique parado mostrou a prévia: soltar só a esconde.
+    bool isPreviewing;
     /// A pessoa desistiu do arrasto com Esc.
     bool wasCancelled;
 
-    public TabView(BrowserStore store, Tab tab, bool isTile, bool isHorizontal, double height, bool showsSplit)
+    static TabView() => holdTimer.Tick += (_, _) =>
+    {
+        holdTimer.Stop();
+        held?.ShowPreview();
+    };
+
+    /// `isTop`: na fileira do topo, onde o bloco é menor.
+    public TabView(BrowserStore store, Tab tab, bool isTile, bool isTop, bool showsSplit)
     {
         InitializeComponent();
         this.store = store;
         this.tab = tab;
-        this.isHorizontal = isHorizontal;
+        this.isTile = isTile;
+        this.isTop = isTop;
         DataContext = tab;
-        Height = height;
         ContextMenu = new ContextMenu();
         Ui.Watch(ContextMenu);
 
@@ -41,14 +57,19 @@ partial class TabView : UserControl
         {
             Row.Visibility = Visibility.Collapsed;
             Tile.Visibility = TileIcon.Visibility = Visibility.Visible;
-            if (height <= 36) TileIcon.Width = TileIcon.Height = 16;
+            if (isTop) TileIcon.Width = TileIcon.Height = 16;
         }
         CloseButton.Content = tab.IsPinned ? "\uE738" : "\uE711";
         CloseButton.ToolTip = tab.IsPinned ? "Descarregar aba" : "Fechar aba (Ctrl+W)";
-
-        if (isHorizontal) DropLine.Width = 2;
-        else DropLine.Height = 2;
     }
+
+    public Tab Tab => tab;
+
+    /// Destaca a aba: a arrastada vai dividir a tela com ela.
+    public bool ShowsSplit { set => DropSplit.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
+
+    /// Outra igual a esta, para seguir o mouse durante o arrasto.
+    public TabView Copy() => new(store, tab, isTile, isTop, showsSplit: false) { Width = ActualWidth, Height = ActualHeight };
 
     void OnClose(object sender, RoutedEventArgs e) => store.Close(tab);
 
@@ -57,6 +78,26 @@ partial class TabView : UserControl
         pressed = e.GetPosition(this);
         CaptureMouse();
         e.Handled = true;
+        isPreviewing = false;
+        held = this;
+        holdTimer.Start();
+        // A prévia fica pronta enquanto o clique ainda é só um clique.
+        store.RefreshPreview(tab);
+    }
+
+    void ShowPreview()
+    {
+        if (pressed is null) return;
+        isPreviewing = true;
+        TabPreview.Hold(this, tab, store);
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        holdTimer.Stop();
+        held = null;
+        if (isPreviewing) TabPreview.Dismiss(fades: store.Prefs.Animates);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -67,6 +108,9 @@ partial class TabView : UserControl
             && Math.Abs(move.Y) < SystemParameters.MinimumVerticalDragDistance) return;
         pressed = null;
         ReleaseMouseCapture();
+        // Apagada na lista, a aba aparece junto do mouse.
+        (Source, Grab) = (this, (Vector)start);
+        TabPreview.Follow(this, tab, store, Grab);
         wasCancelled = false;
         // Com o teclado na página, que é de outro processo, o arrasto não veria o Esc.
         var focused = Keyboard.FocusedElement;
@@ -83,7 +127,9 @@ partial class TabView : UserControl
             wasCancelled = true;
         }
         var isAway = !wasCancelled && store.IsDragAway();
+        TabPreview.Dismiss();
         Dragged = null;
+        Source = null;
         DragChanged?.Invoke();
         // O WPF não vê quando o teclado está na página: responde que não está em lugar nenhum.
         (focused ?? store.SelectedTab?.View)?.Focus();
@@ -100,17 +146,18 @@ partial class TabView : UserControl
     protected override void OnGiveFeedback(GiveFeedbackEventArgs e)
     {
         base.OnGiveFeedback(e);
-        if (!store.IsDragAway()) return;
+        var isAway = store.IsDragAway();
+        if (!isAway && e.Effects == DragDropEffects.None) return;
         e.UseDefaultCursors = false;
         e.Handled = true;
-        Mouse.SetCursor(Cursors.Hand);
+        Mouse.SetCursor(isAway ? Cursors.Hand : Cursors.Arrow);
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         ReleaseMouseCapture();
         // Soltar fora da aba cancela, como em qualquer botão.
-        if (pressed != null && InputHitTest(e.GetPosition(this)) != null) store.Select(tab);
+        if (pressed != null && !isPreviewing && InputHitTest(e.GetPosition(this)) != null) store.Select(tab);
         pressed = null;
     }
 
@@ -139,7 +186,7 @@ partial class TabView : UserControl
         if (tab.Url is { } url)
         {
             Add("Duplicar", () => store.NewTab(url, after: tab));
-            Add("Copiar endereço", () => Commands.Copy(url));
+            Add("Copiar endereço", () => Commands.Copy(url, store.IsPrivate(tab)));
         }
         if (store.PartnerOf(tab) != null) Add("Desfazer divisão", () => store.Unsplit(tab));
         else if (store.SelectedTab is { } selected && selected != tab) Add("Dividir tela com a aba atual", () => store.Split(selected, tab));
@@ -153,63 +200,5 @@ partial class TabView : UserControl
         }
         menu.Items.Add(new Separator());
         Add(tab.IsPinned ? "Descarregar" : "Fechar", () => store.Close(tab));
-    }
-
-    // MARK: Arrastar
-
-    /// O começo da aba (em cima, ou à esquerda) põe a arrastada antes dela; o resto divide a tela.
-    /// Uma que vem da outra seção, ou de outra janela, só entra na lista, antes ou depois: arrastar
-    /// para as fixadas fixa, e para fora delas desafixa.
-    DropPlace PlaceOf(Tab moved, DragEventArgs e)
-    {
-        var point = e.GetPosition(this);
-        var position = isHorizontal ? point.X / Math.Max(ActualWidth, 1) : point.Y / Math.Max(ActualHeight, 1);
-        if (moved.IsPinned != tab.IsPinned || moved.Owner != store) return position < 0.5 ? DropPlace.Before : DropPlace.After;
-        return position < 0.35 ? DropPlace.Before : DropPlace.Split;
-    }
-
-    protected override void OnDragOver(DragEventArgs e)
-    {
-        e.Handled = true;
-        e.Effects = DragDropEffects.None;
-        if (Dragged is not { } moved || moved == tab || !store.CanTake(moved)) return;
-        e.Effects = DragDropEffects.Move;
-        var place = PlaceOf(moved, e);
-        DropSplit.Visibility = place == DropPlace.Split ? Visibility.Visible : Visibility.Collapsed;
-        DropLine.Visibility = place == DropPlace.Split ? Visibility.Collapsed : Visibility.Visible;
-        if (isHorizontal) DropLine.HorizontalAlignment = place == DropPlace.After ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        else DropLine.VerticalAlignment = place == DropPlace.After ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-    }
-
-    void HideDrop() => DropSplit.Visibility = DropLine.Visibility = Visibility.Collapsed;
-
-    protected override void OnDragLeave(DragEventArgs e) => HideDrop();
-
-    protected override void OnDrop(DragEventArgs e)
-    {
-        e.Handled = true;
-        HideDrop();
-        if (Dragged is not { } moved || moved == tab) return;
-        var place = PlaceOf(moved, e);
-        // A lista é refeita: espera o arrasto terminar para não apagar quem o começou.
-        Dispatcher.BeginInvoke(() => store.DropTab(moved, tab, place));
-    }
-
-    /// Aceita abas soltas no espaço vazio de uma lista. `isPinned` diz se aquele ponto é das fixadas.
-    public static void AcceptOutside(FrameworkElement list, BrowserStore store, Func<DragEventArgs, bool> isPinned)
-    {
-        list.AllowDrop = true;
-        list.DragOver += (_, e) =>
-        {
-            e.Effects = Dragged is { } moved && store.CanTake(moved) ? DragDropEffects.Move : DragDropEffects.None;
-            e.Handled = true;
-        };
-        list.Drop += (_, e) =>
-        {
-            e.Handled = true;
-            if (Dragged is not { } moved) return;
-            var pins = isPinned(e);
-            list.Dispatcher.BeginInvoke(() => store.DropInSection(moved, pins));
-        };
     }
 }

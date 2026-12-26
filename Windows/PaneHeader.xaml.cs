@@ -16,7 +16,26 @@ partial class PaneHeader : UserControl
     Tab? tab;
     bool isFinding;
 
-    public PaneHeader() => InitializeComponent();
+    /// Onde o clique no endereço começou.
+    Point? addressPress;
+
+    public PaneHeader()
+    {
+        InitializeComponent();
+        // O endereço ocupa quase toda a linha: arrastá-lo leva a janela, como uma barra de título.
+        AddressButton.PreviewMouseLeftButtonDown += (_, e) => addressPress = e.GetPosition(this);
+        AddressButton.PreviewMouseLeftButtonUp += (_, _) => addressPress = null;
+        AddressButton.PreviewMouseMove += (_, e) =>
+        {
+            if (addressPress is not { } start || e.LeftButton != MouseButtonState.Pressed) return;
+            var move = e.GetPosition(this) - start;
+            if (Math.Abs(move.X) < SystemParameters.MinimumHorizontalDragDistance
+                && Math.Abs(move.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            addressPress = null;
+            AddressButton.ReleaseMouseCapture();
+            WindowFrame.Drag(Window.GetWindow(this)!);
+        };
+    }
 
     public void Setup(BrowserStore owner, Action onEditAddress, Action<SettingsPane> onSettings, Action? onToggleTabs = null, UIElement? extra = null)
     {
@@ -29,6 +48,9 @@ partial class PaneHeader : UserControl
     }
 
     public bool ShowsToolbar { set => Toolbar.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
+
+    /// Espaço no fim da linha para os botões da janela.
+    public double EndRoom { set => Toolbar.Margin = new(0, 0, value, 0); }
 
     /// Atualiza tudo com a aba dada. `finds` liga a barra de busca.
     public void Show(Tab? shown, bool finds)
