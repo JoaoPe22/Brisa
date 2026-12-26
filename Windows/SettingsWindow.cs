@@ -217,7 +217,7 @@ class SettingsWindow : Window
                 ("Lateral", TabLayout.Sidebar), ("Topo", TabLayout.Top)),
             Toggle("Abas fixadas em grade de ícones", prefs.PinnedGrid, on => prefs.PinnedGrid = on, isEnabled: prefs.TabLayout == TabLayout.Sidebar));
         Section(panel, null,
-            "Abas suspensas liberam memória e voltam ao clicar, como estavam. As que tocam mídia ou usam câmera continuam ativas.",
+            "Abas suspensas liberam memória e voltam ao clicar, como estavam. As que tocam mídia, usam câmera ou podem enviar notificações continuam ativas.",
             Picker("Suspender abas inativas", prefs.SuspendMinutes, value => prefs.SuspendMinutes = value,
                 ("Após 5 minutos", 5), ("Após 10 minutos", 10), ("Após 30 minutos", 30), ("Após 60 minutos", 60), ("Nunca", 0)));
     }
@@ -234,6 +234,9 @@ class SettingsWindow : Window
         Section(panel, null,
             "Desligado, nada do que você digita nos sites é guardado. Ligado, o WebView2 sugere nomes, e-mails e endereços já usados, e os guarda neste PC sem criptografia. Desligar apaga os que já estavam guardados. Senhas nunca são salvas.",
             Toggle("Guardar dados de formulários", prefs.SavesForms, store.SetSavesForms));
+        var sites = new StackPanel();
+        panel.Children.Add(sites);
+        ShowNotifyingSites(sites);
         Section(panel, null, null,
             Action($"Histórico, cookies, cache e formulários do perfil “{store.CurrentSpace.Name}”", "Limpar…", main.Commands.ClearData));
         Section(panel, "Dados enviados à Microsoft",
@@ -244,6 +247,20 @@ class SettingsWindow : Window
                 store.NewTab("https://aka.ms/privacy");
                 main.BringToFront();
             }));
+    }
+
+    /// A lista vem do motor, que responde depois de o painel já estar na tela.
+    async void ShowNotifyingSites(Panel panel)
+    {
+        var space = store.CurrentSpace;
+        var sites = await store.NotifyingSites(space);
+        if (sites is { Count: > 0 })
+            Section(panel, "Notificações", $"Ligado, o site pode enviar notificações no perfil “{space.Name}”.",
+                [.. sites.Select(s => Toggle(s.Origin, s.IsAllowed, on => store.SetNotifies(space, s.Origin, on)))]);
+        else
+            Section(panel, "Notificações",
+                sites is null ? $"Abra uma página do perfil “{space.Name}” para ver os sites dele." : "Cada site pergunta uma vez se pode enviar notificações, e a resposta aparece aqui.",
+                Row("Nenhum site na lista.", new TextBlock()));
     }
 
     void Shortcuts(Panel panel)

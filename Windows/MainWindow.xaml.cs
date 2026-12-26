@@ -67,6 +67,7 @@ public partial class MainWindow : Window
         store.LittleClosed += little => LittleOf(little.Tab)?.Close();
         store.FullScreenChanged += OnPageFullScreen;
         store.MainWindowNeeded += BringToFront;
+        store.LittleNeeded += little => LittleOf(little.Tab)?.BringToFront();
         store.ApartRequested += OpenApart;
         // Fora do evento: a aba que saiu ainda está sendo entregue à outra janela.
         store.Emptied += () => Dispatcher.BeginInvoke(() => { if (store.IsEmpty) CloseNow(); });

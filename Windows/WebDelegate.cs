@@ -65,13 +65,26 @@ class WebDelegate
         core.NewWindowRequested += (_, e) => OpenWindow(tab, tab.Owner!.SpaceOf(tab) ?? space, core, e);
         core.WebMessageReceived += (_, e) =>
         {
+            if (e.WebMessageAsJson.StartsWith('"' + WorkerNotifications.ClickMessage, StringComparison.Ordinal))
+            {
+                FollowNotification(tab, core, e.Source, e.TryGetWebMessageAsString()[WorkerNotifications.ClickMessage.Length..]);
+                return;
+            }
             if (!e.WebMessageAsJson.StartsWith('"' + ClickMessage, StringComparison.Ordinal)) return;
             tab.LastClick = (DateTime.UtcNow, e.WebMessageAsJson[(ClickMessage.Length + 1)..].TrimEnd('"'));
         };
         core.WebResourceRequested += (_, e) => tab.Owner!.Blocker.Filter(core, e, tab, space.IsPrivate);
         core.DownloadStarting += (_, e) => tab.Owner!.Downloads.Track(e, tab.Host ?? "", space.IsPrivate);
         core.PermissionRequested += (_, e) =>
+        {
             tab.UsesCapture |= e.PermissionKind is CoreWebView2PermissionKind.Camera or CoreWebView2PermissionKind.Microphone;
+            if (e.PermissionKind == CoreWebView2PermissionKind.Notifications) AskToNotify(tab, view, e);
+        };
+        core.NotificationReceived += (_, e) =>
+        {
+            e.Handled = true; // Quem mostra é o Brisa, não o Windows.
+            NotificationWindow.Add(new(tab, core, e), tab.Owner!.Prefs);
+        };
         core.ScriptDialogOpening += (_, e) => ShowScriptDialog(tab, view, e);
         core.LaunchingExternalUriScheme += (_, e) => OpenExternally(tab, view, e);
         core.ContainsFullScreenElementChanged += (_, _) => tab.Owner!.SetFullScreen(tab, core.ContainsFullScreenElement);
@@ -108,6 +121,17 @@ class WebDelegate
 
         WatchSecurity(tab, core);
         await core.AddScriptToExecuteOnDocumentCreatedAsync(Script);
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(WorkerNotifications.Script);
+    }
+
+    /// O clique em uma notificação do service worker pode abrir outra página do site. A mensagem vem da página,
+    /// que pode mandá-la quando quiser: só vale logo depois de um clique de verdade, e uma vez.
+    static async void FollowNotification(Tab tab, CoreWebView2 core, string page, string message)
+    {
+        if (DateTime.UtcNow - tab.NotificationClick > TimeSpan.FromSeconds(2)) return;
+        tab.NotificationClick = default;
+        if (await WorkerNotifications.Click(core, page, message) is { } url && url != tab.Url && CanOpenApart(url, "") && tab.View != null)
+            tab.Owner!.NewTab(url, after: tab);
     }
 
     /// Página segura que carregou algo por conexão insegura: o cadeado some.
@@ -184,6 +208,35 @@ class WebDelegate
         && (uri.Scheme is "http" or "https" || (uri.IsFile && page.StartsWith("file:", StringComparison.OrdinalIgnoreCase)));
 
     // MARK: Diálogos
+
+    /// O motor nega as notificações sem perguntar: quem pergunta é o Brisa, uma vez por site. A resposta fica
+    /// no perfil. De uma aba que não está na tela, o pedido é negado só desta vez.
+    static void AskToNotify(Tab tab, WebView2 view, CoreWebView2PermissionRequestedEventArgs e)
+    {
+        if (!tab.Owner!.IsShowing(tab))
+        {
+            e.State = CoreWebView2PermissionState.Deny;
+            e.SavesInProfile = false;
+            return;
+        }
+        var site = Tab.HostOf(e.Uri) ?? "esta página";
+        var deferral = e.GetDeferral();
+        view.Dispatcher.BeginInvoke(() =>
+        {
+            var accepted = Dialogs.Ask($"Permitir notificações de {site}?",
+                "Elas aparecem no canto da tela enquanto a aba estiver aberta. Para mudar depois, vá em Ajustes > Privacidade.",
+                "Permitir", "Recusar").Accepted;
+            try
+            {
+                e.State = accepted ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
+                deferral.Complete();
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException or ObjectDisposedException)
+            {
+                // A página fechou com a pergunta na tela.
+            }
+        });
+    }
 
     /// mailto:, tel:, zoommtg:… só abrem outro app com confirmação, uma por vez em cada aba.
     void OpenExternally(Tab tab, WebView2 view, CoreWebView2LaunchingExternalUriSchemeEventArgs e)

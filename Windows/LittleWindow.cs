@@ -96,6 +96,12 @@ class LittleWindow : Window
         moveButtons.Children.Add(more);
     }
 
+    public void BringToFront()
+    {
+        if (WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(this);
+        Activate();
+    }
+
     // MARK: Página
 
     public void Host(WebView2 view)

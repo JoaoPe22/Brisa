@@ -97,6 +97,8 @@ class BrowserStore
     public event Action<Tab, bool>? FullScreenChanged;
     /// Uma aba aberta pela janela rápida, ou vinda de outra janela, precisa ser vista.
     public event Action? MainWindowNeeded;
+    /// O mesmo para a página de uma janela rápida.
+    public event Action<Little>? LittleNeeded;
     /// A aba foi solta fora do Brisa: ela quer uma janela só para ela.
     public event Action<Tab>? ApartRequested;
     /// A última aba desta janela saiu, e há outra janela aberta.
@@ -356,12 +358,9 @@ class BrowserStore
     /// Só dá para mexer nos dados de um perfil por uma página dele. Sem nenhuma carregada, abre uma escondida.
     async Task WithProfile(Space space, Func<CoreWebView2Profile, Task> action)
     {
-        var name = ProfileName(space);
-        var loaded = session.Spaces.Where(s => ProfileName(s) == name && s.IsPrivate == space.IsPrivate)
-            .SelectMany(s => s.Tabs).Select(t => t.View?.CoreWebView2).FirstOrDefault(c => c != null);
-        if (loaded != null)
+        if (LiveProfileOf(space) is { } loaded)
         {
-            await action(loaded.Profile);
+            await action(loaded);
             return;
         }
         var tab = new Tab();
@@ -380,9 +379,64 @@ class BrowserStore
         view.Dispose();
     }
 
+    /// O perfil do motor, se alguma página dele estiver carregada.
+    CoreWebView2Profile? LiveProfileOf(Space space)
+    {
+        var name = ProfileName(space);
+        return AllTabs.Where(t => SpaceOf(t) is { } s && ProfileName(s) == name && s.IsPrivate == space.IsPrivate)
+            .Select(t => t.View?.CoreWebView2).FirstOrDefault(c => c != null)?.Profile;
+    }
+
     /// Perfis com logins próprios têm cookies e dados separados; os outros dividem o padrão.
     static string? ProfileName(Space space) =>
         space.IsPrivate ? "anonimo" : space.HasOwnLogins ? space.Id.ToString("N") : null;
+
+    // MARK: Notificações
+
+    /// Sites do perfil que já pediram para notificar, e a resposta. Null se nenhuma página dele está carregada.
+    public async Task<List<(string Origin, bool IsAllowed)>?> NotifyingSites(Space space)
+    {
+        if (LiveProfileOf(space) is not { } profile) return null;
+        try
+        {
+            return [.. (await profile.GetNonDefaultPermissionSettingsAsync())
+                .Where(s => s.PermissionKind == CoreWebView2PermissionKind.Notifications)
+                .Select(s => (s.PermissionOrigin, s.PermissionState == CoreWebView2PermissionState.Allow))
+                .OrderBy(s => s.PermissionOrigin)];
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException)
+        {
+            return null; // O perfil fechou no meio.
+        }
+    }
+
+    public async void SetNotifies(Space space, string origin, bool isAllowed)
+    {
+        if (LiveProfileOf(space) is not { } profile) return;
+        try
+        {
+            await profile.SetPermissionStateAsync(CoreWebView2PermissionKind.Notifications, origin,
+                isAllowed ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny);
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException or ArgumentException)
+        {
+            ShowMessage($"Não foi possível mudar as notificações do site: {e.Message}");
+        }
+    }
+
+    /// Suspensa, a página não teria como avisar de nada.
+    static async Task<bool> MayNotify(Tab tab)
+    {
+        if (tab.View?.CoreWebView2 is not { } core || tab.IsSuspended) return false;
+        try
+        {
+            return await core.ExecuteScriptAsync("window.Notification?.permission") == "\"granted\"";
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException or ObjectDisposedException)
+        {
+            return false; // A página fechou no meio.
+        }
+    }
 
     // MARK: Histórico
 
@@ -463,6 +517,19 @@ class BrowserStore
         if (SelectedTab is { } old) old.LastActive = DateTime.UtcNow;
         SelectIn(space, tab);
         SelectSpace(space);
+    }
+
+    /// Mostra a aba e a janela dela, que pode estar minimizada ou atrás de outro programa.
+    public void Reveal(Tab tab)
+    {
+        if (LittleOf(tab) is { } little)
+        {
+            LittleNeeded?.Invoke(little);
+            return;
+        }
+        if (SpaceOf(tab) is null) return;
+        Select(tab);
+        MainWindowNeeded?.Invoke();
     }
 
     /// Ctrl+9 vai para a última, como nos outros navegadores.
@@ -1219,11 +1286,13 @@ class BrowserStore
 
     // MARK: Suspensão
 
-    void SuspendIdleTabs()
+    /// As que podem enviar notificações continuam ativas, a não ser que falte memória ou a pessoa peça.
+    async void SuspendIdleTabs()
     {
         if (Prefs.SuspendMinutes == 0) return;
         var deadline = DateTime.UtcNow.AddMinutes(-Prefs.SuspendMinutes);
-        foreach (var tab in OwnTabs.Where(t => t.LastActive < deadline).ToList()) SuspendIfSafe(tab);
+        foreach (var tab in OwnTabs.Where(t => t.LastActive < deadline).ToList())
+            if (!await MayNotify(tab)) SuspendIfSafe(tab);
     }
 
     public void SuspendAllBackgroundTabs()

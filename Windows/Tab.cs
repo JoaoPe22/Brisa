@@ -91,6 +91,8 @@ public class Tab : INotifyPropertyChanged
     /// O último clique com o botão do meio ("m") ou com Ctrl ("c", e mais "s" de Shift e "a" de Alt):
     /// o link abre em segundo plano.
     [JsonIgnore] public (DateTime Time, string Keys) LastClick { get; set; } = (default, "");
+    /// Quando a pessoa clicou em uma notificação desta aba. Vale para uma resposta do site só.
+    [JsonIgnore] public DateTime NotificationClick { get; set; }
     /// Último texto buscado nesta página; outro texto começa uma busca nova.
     [JsonIgnore] public string? FoundText { get; set; }
     /// Conta as leituras do ícone: uma nova dispensa a que ainda está em andamento.
